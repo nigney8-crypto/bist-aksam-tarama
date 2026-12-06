@@ -1,0 +1,19 @@
+name: Validate BIST scanners
+
+on:
+  push:
+    paths:
+      - ".github/workflows/*.py"
+      - ".github/workflows/validate-scanners.yml"
+  workflow_dispatch:
+
+jobs:
+  syntax-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile scanner modules
+        run: python -m py_compile .github/workflows/flow_metrics.py .github/workflows/scanner.py .github/workflows/intraday_scanner.py
