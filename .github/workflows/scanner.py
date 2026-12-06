@@ -86,16 +86,19 @@ def tara():
                 yuksek = veri["High"].reindex(kapanis.index)
                 son, onceki = float(kapanis.iloc[-1]), float(kapanis.iloc[-2])
                 if onceki <= 0 or pd.isna(son):
+                    veri_alinamayan.append(hisse)
                     continue
                 gunluk_degisim = (son / onceki - 1) * 100
                 ort_hacim = float(hacim.iloc[-21:-1].mean())
                 if ort_hacim <= 0:
+                    veri_alinamayan.append(hisse)
                     continue
                 hacim_orani = float(hacim.iloc[-1] / ort_hacim)
                 ort20 = float(kapanis.rolling(20).mean().iloc[-1])
                 rsi = float(rsi_hesapla(kapanis).iloc[-1])
                 gun_yuksegi = float(yuksek.iloc[-1])
                 if gun_yuksegi <= 0 or pd.isna(rsi):
+                    veri_alinamayan.append(hisse)
                     continue
                 veri_degerlendirilen += 1
                 zirveye_uzaklik = (gun_yuksegi - son) / gun_yuksegi * 100
