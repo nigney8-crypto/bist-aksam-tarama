@@ -155,16 +155,21 @@ def main():
     candidates = []
     failed = []
     benchmark = None
-    try:
-        index_data = yf.download("XU100.IS", period="5d", interval="5m",
-                                 auto_adjust=True, progress=False, timeout=25)
-        index_frame = get_symbol_frame(index_data, "XU100.IS", 1)
-        benchmark = prepare_closed(index_frame, now)
-        if benchmark is None or benchmark.empty:
+    for index_symbol in ("XU100.IS", "^XU100"):
+        try:
+            index_data = yf.download(index_symbol, period="5d", interval="5m",
+                                     auto_adjust=True, progress=False, timeout=25)
+            index_frame = get_symbol_frame(index_data, index_symbol, 1)
+            benchmark = prepare_closed(index_frame, now)
+            if benchmark is not None and not benchmark.empty:
+                print("BIST100 5dk karşılaştırma verisi:", index_symbol)
+                break
             benchmark = None
-            print("BIST100 5dk verisi yok; göreceli güç nötr kabul edilecek.")
-    except Exception as e:
-        print("BIST100 5dk verisi alınamadı; göreceli güç nötr:", str(e))
+        except Exception as e:
+            print("Endeks sembolü alınamadı:", index_symbol, str(e))
+            benchmark = None
+    if benchmark is None:
+        print("BIST100 5dk verisi yok; göreceli güç nötr kabul edilecek.")
     for start in range(0, len(symbols), 35):
         group = symbols[start:start+35]
         try:
