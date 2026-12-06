@@ -3,7 +3,7 @@ name: BIST Evening Scan
 on:
   workflow_dispatch:
   schedule:
-    - cron: "30 14 * * 1-5"
+    - cron: "30,45 14 * * 1-5"
 
 jobs:
   scan:
