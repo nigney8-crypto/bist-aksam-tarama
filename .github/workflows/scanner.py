@@ -17,7 +17,7 @@ HISSELER = [
 
 def telegram(mesaj):
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
     if not token or not chat_id:
         raise RuntimeError("Telegram token veya chat ID eksik.")
