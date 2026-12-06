@@ -1,0 +1,32 @@
+name: BIST Intraday 5m Signals
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/5 7-15 * * 1-5"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bist-intraday-scan
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install yfinance pandas requests pykap
+      - name: Run BIST intraday scanner
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python .github/workflows/intraday_scanner.py
