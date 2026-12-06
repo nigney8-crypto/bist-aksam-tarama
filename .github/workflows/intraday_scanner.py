@@ -122,9 +122,14 @@ def make_signal(df):
     target = entry + 2.0 * float(atr.iloc[i])
     if stop <= 0:
         return None
-    return {"entry": entry, "stop": stop, "target": target, "rsi": float(rr.iloc[i]),
+    atr_value = float(atr.iloc[i])
+    emergency_stop = entry - 2.2 * atr_value
+    if emergency_stop <= 0:
+        return None
+    return {"entry": entry, "stop": stop, "emergency_stop": emergency_stop,
+            "target": target, "rsi": float(rr.iloc[i]),
             "volume_ratio": vol_ratio, "time": df.index[i].isoformat(),
-            "atr": float(atr.iloc[i])}
+            "atr": atr_value}
 
 def main():
     now = datetime.now(TZ)
@@ -140,6 +145,7 @@ def main():
         raise RuntimeError(f"BIST pay listesi eksik: {len(symbols)}")
     print("BIST evreni:", len(symbols))
     latest_prices = {}
+    latest_bars = {}
     candidates = []
     failed = []
     for start in range(0, len(symbols), 35):
@@ -163,7 +169,15 @@ def main():
                 if frame is None or frame.empty:
                     failed.append(code)
                     continue
+                last_time = frame.index[-1]
+                if last_time.date() != now.date() or (now - last_time.to_pydatetime()) > timedelta(minutes=12):
+                    failed.append(code)
+                    continue
                 latest_prices[code] = float(frame["Close"].iloc[-1])
+                latest_bars[code] = {"close": float(frame["Close"].iloc[-1]),
+                                     "low": float(frame["Low"].iloc[-1]),
+                                     "high": float(frame["High"].iloc[-1]),
+                                     "time": last_time.isoformat()}
                 sig = make_signal(frame)
                 if sig:
                     sig["symbol"] = code
@@ -176,13 +190,23 @@ def main():
     # Track the one active reference signal; user still places orders manually in Midas.
     if active:
         code = active["symbol"]
-        price = latest_prices.get(code)
-        if price is not None:
+        bar = latest_bars.get(code)
+        if bar is not None:
+            close_price = float(bar["close"])
+            bar_low = float(bar["low"])
+            bar_high = float(bar["high"])
+            normal_stop = float(active["stop"])
+            emergency_stop = float(active.get("emergency_stop", float(active["entry"]) - 2.2 * float(active.get("atr", 0))))
+            target_price = float(active["target"])
             reason = None
-            if price <= float(active["stop"]): reason = "STOP seviyesi"
-            elif price >= float(active["target"]): reason = "HEDEF fiyat"
+            if close_price <= normal_stop:
+                reason = "5 dakikalık mum stop altında KAPANDI (kapanış onaylı stop)"
+            elif emergency_stop > 0 and bar_low <= emergency_stop:
+                reason = "ACİL ZARAR KES: mumun en düşüğü acil stop seviyesine değdi"
+            elif bar_high >= target_price:
+                reason = "HEDEF seviyesine temas"
             if reason:
-                telegram(f"SAT / ÇIKIŞ SİNYALİ - {code}\nSon fiyat: {price:.2f} TL\nNeden: {reason}\nReferans giriş: {float(active['entry']):.2f} TL")
+                telegram(f"SAT / ÇIKIŞ UYARISI - {code}\nSon kapanış: {close_price:.2f} TL\nMum en düşük/en yüksek: {bar_low:.2f} / {bar_high:.2f} TL\nNormal stop: {normal_stop:.2f} TL\nAcil stop: {emergency_stop:.2f} TL\nHedef: {target_price:.2f} TL\nNeden: {reason}\nReferans giriş: {float(active['entry']):.2f} TL\nNot: Uyarı mum kapanışından sonra gelir; gerçekleşen satış fiyatı garanti değildir.")
                 state["active"] = None
                 active = None
 
@@ -191,7 +215,7 @@ def main():
         s = candidates[0]
         last_key = f"{s['symbol']}|{s['time']}"
         if state["last_signal"].get(s["symbol"]) != s["time"]:
-            telegram(f"AL SİNYALİ - {s['symbol']}\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nHedef: {s['target']:.2f} TL\nStop: {s['stop']:.2f} TL\nRSI: {s['rsi']:.1f}\nHacim/önceki 20 mum: {s['volume_ratio']:.2f}x\n15dk trend + 5dk kesişim teyitli.\nÖNEMLİ: Bu referans sinyaldir; Midas emrinin gerçekleştiği anlamına gelmez. Fiyat kaçtıysa peşinden gitme.")
+            telegram(f"AL SİNYALİ - {s['symbol']}\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nHedef: {s['target']:.2f} TL\nNormal stop (5dk kapanış onayı): {s['stop']:.2f} TL\nAcil stop (mum içi temas): {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f}\nHacim/önceki 20 mum: {s['volume_ratio']:.2f}x\n15dk trend + 5dk kesişim teyitli.\nÖNEMLİ: Bu referans sinyaldir; Midas emrinin gerçekleştiği anlamına gelmez. Fiyat kaçtıysa peşinden gitme.")
             state["active"] = s
             state["last_signal"][s["symbol"]] = s["time"]
         else:
