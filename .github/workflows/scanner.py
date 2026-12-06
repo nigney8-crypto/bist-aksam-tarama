@@ -46,16 +46,19 @@ def tara():
     adaylar, veri_alinamayan = [], []
     veri_degerlendirilen = 0
     benchmark = None
-    try:
-        endeks = yf.download("XU100.IS", period="3mo", interval="1d", auto_adjust=True, progress=False)
-        if isinstance(endeks.columns, pd.MultiIndex):
-            endeks = endeks.xs("XU100.IS", axis=1, level=0)
-        if endeks is not None and not endeks.empty:
-            benchmark = endeks
-        else:
-            print("BIST100 verisi yok; göreceli güç puanı nötr bırakılacak.")
-    except Exception as hata:
-        print("BIST100 verisi alınamadı; göreceli güç puanı nötr:", str(hata))
+    for index_symbol in ("XU100.IS", "^XU100"):
+        try:
+            endeks = yf.download(index_symbol, period="3mo", interval="1d", auto_adjust=True, progress=False)
+            if isinstance(endeks.columns, pd.MultiIndex):
+                endeks = endeks.xs(index_symbol, axis=1, level=0)
+            if endeks is not None and not endeks.empty:
+                benchmark = endeks
+                print("BIST100 karşılaştırma verisi:", index_symbol)
+                break
+        except Exception as hata:
+            print("Endeks sembolü alınamadı:", index_symbol, str(hata))
+    if benchmark is None:
+        print("BIST100 verisi yok; göreceli güç puanı nötr bırakılacak.")
 
     for baslangic in range(0, len(hisseler), 35):
         grup = hisseler[baslangic:baslangic + 35]
