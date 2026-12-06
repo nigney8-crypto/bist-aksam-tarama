@@ -6,6 +6,7 @@ import requests
 import pandas as pd
 import yfinance as yf
 import pykap
+from flow_metrics import money_flow_metrics
 
 TZ = ZoneInfo("Europe/Istanbul")
 API = "https://api.github.com"
@@ -84,7 +85,7 @@ def prepare_closed(df, now):
         return None
     return df.dropna(subset=["Close", "High", "Low"])
 
-def make_signal(df):
+def make_signal(df, benchmark=None):
     if df is None or len(df) < 80:
         return None
     c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"].fillna(0)
@@ -112,10 +113,15 @@ def make_signal(df):
         return None
     vol_avg = float(v.iloc[max(0, i-20):i].mean())
     vol_ratio = float(v.iloc[i] / vol_avg) if vol_avg > 0 else 0
+    flow = money_flow_metrics(df, benchmark=benchmark, lookback=20)
     cross_up = e9.iloc[i] > e21.iloc[i] and e9.iloc[i-1] <= e21.iloc[i-1]
     trend_ok = ema20_15.iloc[-1] > ema50_15.iloc[-1] and c15.iloc[-1] > ema20_15.iloc[-1]
+    # Weak distribution pressure is filtered; missing index data stays neutral rather than blocking all signals.
+    flow_ok = ((flow["cmf"] is None or flow["cmf"] > -0.10) and
+               (flow["mfi"] is None or flow["mfi"] >= 48) and
+               (flow["relative_strength"] is None or flow["relative_strength"] >= -0.25))
     if not (cross_up and trend_ok and c.iloc[i] > vwap.iloc[i] and
-            52 <= rr.iloc[i] <= 70 and vol_ratio >= 1.3 and atr.iloc[i] > 0):
+            52 <= rr.iloc[i] <= 70 and vol_ratio >= 1.3 and atr.iloc[i] > 0 and flow_ok):
         return None
     entry = float(c.iloc[i])
     stop = entry - 1.3 * float(atr.iloc[i])
@@ -129,7 +135,7 @@ def make_signal(df):
     return {"entry": entry, "stop": stop, "emergency_stop": emergency_stop,
             "target": target, "rsi": float(rr.iloc[i]),
             "volume_ratio": vol_ratio, "time": df.index[i].isoformat(),
-            "atr": atr_value}
+            "atr": atr_value, "flow": flow}
 
 def main():
     now = datetime.now(TZ)
@@ -148,6 +154,17 @@ def main():
     latest_bars = {}
     candidates = []
     failed = []
+    benchmark = None
+    try:
+        index_data = yf.download("XU100.IS", period="5d", interval="5m",
+                                 auto_adjust=True, progress=False, timeout=25)
+        index_frame = get_symbol_frame(index_data, "XU100.IS", 1)
+        benchmark = prepare_closed(index_frame, now)
+        if benchmark is None or benchmark.empty:
+            benchmark = None
+            print("BIST100 5dk verisi yok; göreceli güç nötr kabul edilecek.")
+    except Exception as e:
+        print("BIST100 5dk verisi alınamadı; göreceli güç nötr:", str(e))
     for start in range(0, len(symbols), 35):
         group = symbols[start:start+35]
         try:
@@ -178,7 +195,7 @@ def main():
                                      "low": float(frame["Low"].iloc[-1]),
                                      "high": float(frame["High"].iloc[-1]),
                                      "time": last_time.isoformat()}
-                sig = make_signal(frame)
+                sig = make_signal(frame, benchmark=benchmark)
                 if sig:
                     sig["symbol"] = code
                     candidates.append(sig)
@@ -211,11 +228,16 @@ def main():
                 active = None
 
     if not active and candidates:
-        candidates.sort(key=lambda x: (x["volume_ratio"], x["rsi"]), reverse=True)
+        candidates.sort(key=lambda x: (x["flow"]["flow_score"], x["volume_ratio"], x["rsi"]), reverse=True)
         s = candidates[0]
         last_key = f"{s['symbol']}|{s['time']}"
         if state["last_signal"].get(s["symbol"]) != s["time"]:
-            telegram(f"AL SİNYALİ - {s['symbol']}\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nHedef: {s['target']:.2f} TL\nNormal stop (5dk kapanış onayı): {s['stop']:.2f} TL\nAcil stop (mum içi temas): {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f}\nHacim/önceki 20 mum: {s['volume_ratio']:.2f}x\n15dk trend + 5dk kesişim teyitli.\nÖNEMLİ: Bu referans sinyaldir; Midas emrinin gerçekleştiği anlamına gelmez. Fiyat kaçtıysa peşinden gitme.")
+            flow = s["flow"]
+            cmf_text = f"{flow['cmf']:.3f}" if flow["cmf"] is not None else "veri yok"
+            mfi_text = f"{flow['mfi']:.1f}" if flow["mfi"] is not None else "veri yok"
+            rs_text = f"%{flow['relative_strength']:.2f}" if flow["relative_strength"] is not None else "veri yok"
+            obv_text = "yukarı" if flow["obv_up"] else ("aşağı" if flow["obv_up"] is False else "veri yok")
+            telegram(f"AL SİNYALİ - {s['symbol']}\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nHedef: {s['target']:.2f} TL\nNormal stop (5dk kapanış onayı): {s['stop']:.2f} TL\nAcil stop (mum içi temas): {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f}\nHacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nTahmini alım baskısı: {flow['flow_score']:.1f}/100 | CMF: {cmf_text} | MFI: {mfi_text}\nOBV eğilimi: {obv_text} | BIST100'e göre 25dk fark: {rs_text}\n15dk trend + 5dk kesişim + para akışı filtresi teyitli.\nÖNEMLİ: Bu göstergeler fiyat-hacim türevidir; gerçek alıcı-satıcı dağılımı değildir. Bu referans sinyalidir; Midas emrinin gerçekleştiği anlamına gelmez. Fiyat kaçtıysa peşinden gitme.")
             state["active"] = s
             state["last_signal"][s["symbol"]] = s["time"]
         else:
