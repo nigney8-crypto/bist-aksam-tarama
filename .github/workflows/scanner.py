@@ -20,16 +20,29 @@ def telegram(mesaj):
     chat_id = os.getenv("TELEGRAM_CHAT_ID")
 
     if not token or not chat_id:
-        print("Telegram bilgileri henüz eklenmemiş.")
-        print(mesaj)
-        return
+        raise RuntimeError("Telegram token veya chat ID eksik.")
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    requests.post(
-        url,
-        data={"chat_id": chat_id, "text": mesaj},
-        timeout=20
-    )
+
+    try:
+        yanit = requests.post(
+            url,
+            data={"chat_id": chat_id, "text": mesaj},
+            timeout=20
+        )
+        yanit.raise_for_status()
+        sonuc = yanit.json()
+
+        if not sonuc.get("ok"):
+            raise RuntimeError(
+                sonuc.get("description", "Telegram mesajı kabul etmedi.")
+            )
+
+        print("Telegram mesajı başarıyla gönderildi.")
+
+    except Exception as hata:
+        print("TELEGRAM GÖNDERİM HATASI:", str(hata))
+        raise  
 
 def rsi_hesapla(kapanis):
     fark = kapanis.diff()
