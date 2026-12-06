@@ -5,6 +5,7 @@ import requests
 import yfinance as yf
 import pandas as pd
 import pykap
+from flow_metrics import money_flow_metrics
 
 def bist_hisselerini_al():
     try:
@@ -44,6 +45,17 @@ def tara():
     print(f"Güncel BIST pay listesi: {len(hisseler)} kod")
     adaylar, veri_alinamayan = [], []
     veri_degerlendirilen = 0
+    benchmark = None
+    try:
+        endeks = yf.download("XU100.IS", period="3mo", interval="1d", auto_adjust=True, progress=False)
+        if isinstance(endeks.columns, pd.MultiIndex):
+            endeks = endeks.xs("XU100.IS", axis=1, level=0)
+        if endeks is not None and not endeks.empty:
+            benchmark = endeks
+        else:
+            print("BIST100 verisi yok; göreceli güç puanı nötr bırakılacak.")
+    except Exception as hata:
+        print("BIST100 verisi alınamadı; göreceli güç puanı nötr:", str(hata))
 
     for baslangic in range(0, len(hisseler), 35):
         grup = hisseler[baslangic:baslangic + 35]
@@ -102,6 +114,7 @@ def tara():
                     continue
                 veri_degerlendirilen += 1
                 zirveye_uzaklik = (gun_yuksegi - son) / gun_yuksegi * 100
+                flow = money_flow_metrics(veri, benchmark=benchmark, lookback=20)
 
                 if not (0.8 <= gunluk_degisim <= 6): continue
                 if hacim_orani < 1.2: continue
@@ -109,9 +122,10 @@ def tara():
                 if not (55 <= rsi <= 75): continue
                 if zirveye_uzaklik > 1.5: continue
 
-                puan = gunluk_degisim + min(hacim_orani, 3) * 2 + (rsi - 50) / 10
+                teknik_puan = gunluk_degisim + min(hacim_orani, 3) * 2 + (rsi - 50) / 10
+                puan = teknik_puan + flow["flow_score"] * 0.08
                 adaylar.append({"hisse": hisse, "fiyat": son, "degisim": gunluk_degisim,
-                                "hacim": hacim_orani, "rsi": rsi, "puan": puan})
+                                "hacim": hacim_orani, "rsi": rsi, "puan": puan, "flow": flow})
             except Exception as hata:
                 print(hisse, "işleme hatası:", str(hata))
                 veri_alinamayan.append(hisse)
@@ -132,8 +146,13 @@ def tara():
                       f"Fiyat: {hisse['fiyat']:.2f} TL\n"
                       f"Günlük değişim: %{hisse['degisim']:.2f}\n"
                       f"Hacim / ortalama: {hisse['hacim']:.2f} kat\n"
-                      f"RSI: {hisse['rsi']:.1f}\n\n")
-    mesaj += "Bu çıktı alım emri değildir; fiyat ve risk seviyesi ertesi seans ayrıca kontrol edilmelidir."
+                      f"RSI: {hisse['rsi']:.1f}\n"
+                      f"Tahmini alım baskısı puanı: {hisse['flow']['flow_score']:.1f}/100\n"
+                      f"CMF: {hisse['flow']['cmf'] if hisse['flow']['cmf'] is not None else 'veri yok'} | "
+                      f"MFI: {hisse['flow']['mfi'] if hisse['flow']['mfi'] is not None else 'veri yok'}\n"
+                      f"OBV eğilimi: {'yukarı' if hisse['flow']['obv_up'] else ('aşağı' if hisse['flow']['obv_up'] is False else 'veri yok')}\n"
+                      f"BIST100'e göre 5 günlük fark: {hisse['flow']['relative_strength'] if hisse['flow']['relative_strength'] is not None else 'veri yok'}\n\n")
+    mesaj += "Puan; CMF/MFI/OBV ve BIST100 göreceli gücünden türetilen fiyat-hacim göstergesidir; gerçek alıcı-satıcı dağılımı veya net para girişi değildir. Bu çıktı alım emri değildir; gece gap riski vardır."
     telegram(mesaj)
     print(mesaj)
 
