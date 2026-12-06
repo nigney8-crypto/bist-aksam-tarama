@@ -1,0 +1,205 @@
+import os, re, json, time, base64
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import requests
+import pandas as pd
+import yfinance as yf
+import pykap
+
+TZ = ZoneInfo("Europe/Istanbul")
+API = "https://api.github.com"
+REPO = os.getenv("GITHUB_REPOSITORY", "nigney8-crypto/bist-aksam-tarama")
+TOKEN = os.getenv("GITHUB_TOKEN", "")
+STATE_PATH = "intraday_state.json"
+
+def telegram(message):
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        raise RuntimeError("Telegram secrets eksik.")
+    r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                      data={"chat_id": chat_id, "text": message}, timeout=20)
+    r.raise_for_status()
+    if not r.json().get("ok"):
+        raise RuntimeError(r.json().get("description", "Telegram gönderim hatası"))
+
+def get_state():
+    if not TOKEN:
+        raise RuntimeError("GITHUB_TOKEN bulunamadı; sinyal tekrarını önlemek için kalıcı durum gerekli.")
+    h = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json"}
+    r = requests.get(f"{API}/repos/{REPO}/contents/{STATE_PATH}", headers=h, timeout=20)
+    if r.status_code == 404:
+        return {"active": None, "last_signal": {}}, None, h
+    r.raise_for_status()
+    obj = r.json()
+    raw = base64.b64decode(obj["content"]).decode("utf-8")
+    try:
+        state = json.loads(raw)
+    except Exception:
+        state = {"active": None, "last_signal": {}}
+    state.setdefault("active", None)
+    state.setdefault("last_signal", {})
+    return state, obj["sha"], h
+
+def save_state(state, sha, headers):
+    body = json.dumps(state, ensure_ascii=False, indent=2)
+    payload = {"message": "Update intraday signal state", "content": base64.b64encode(body.encode()).decode()}
+    if sha:
+        payload["sha"] = sha
+    r = requests.put(f"{API}/repos/{REPO}/contents/{STATE_PATH}",
+                     headers=headers, json=payload, timeout=20)
+    r.raise_for_status()
+
+def rsi(s, n=14):
+    d = s.diff()
+    up = d.clip(lower=0).ewm(alpha=1/n, adjust=False, min_periods=n).mean()
+    dn = (-d.clip(upper=0)).ewm(alpha=1/n, adjust=False, min_periods=n).mean()
+    return 100 - 100/(1 + up/dn.replace(0, float("nan")))
+
+def get_symbol_frame(data, symbol, batch_size):
+    if isinstance(data.columns, pd.MultiIndex):
+        for level in (0, 1):
+            vals = data.columns.get_level_values(level)
+            if symbol in vals:
+                try:
+                    return data.xs(symbol, axis=1, level=level).copy()
+                except Exception:
+                    pass
+        return None
+    return data.copy() if batch_size == 1 else None
+
+def prepare_closed(df, now):
+    if df is None or df.empty:
+        return None
+    df = df.copy()
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    if df.index.tz is None:
+        df.index = df.index.tz_localize("UTC")
+    df.index = df.index.tz_convert(TZ)
+    # Bar timestamp is its opening time; use only bars whose 5-minute interval has ended.
+    df = df[df.index + pd.Timedelta(minutes=5) <= pd.Timestamp(now - timedelta(seconds=45))]
+    needed = ["Open", "High", "Low", "Close", "Volume"]
+    if not set(needed).issubset(df.columns):
+        return None
+    return df.dropna(subset=["Close", "High", "Low"])
+
+def make_signal(df):
+    if df is None or len(df) < 80:
+        return None
+    c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"].fillna(0)
+    e9, e21 = c.ewm(span=9, adjust=False).mean(), c.ewm(span=21, adjust=False).mean()
+    rr = rsi(c)
+    tr = pd.concat([h-l, (h-c.shift()).abs(), (l-c.shift()).abs()], axis=1).max(axis=1)
+    atr = tr.ewm(alpha=1/14, adjust=False, min_periods=14).mean()
+    # Session VWAP, reset each Istanbul trading day.
+    typical = (h + l + c) / 3
+    day = pd.Series(df.index.date, index=df.index)
+    pv = typical * v
+    vwap = pv.groupby(day).cumsum() / v.groupby(day).cumsum().replace(0, float("nan"))
+    # Build 15-minute trend from the same 5-minute feed.
+    bars15 = df.resample("15min", label="left", closed="left").agg(
+        {"Open":"first","High":"max","Low":"min","Close":"last","Volume":"sum"}).dropna()
+    # Exclude a still-forming 15-minute bar.
+    bars15 = bars15[bars15.index + pd.Timedelta(minutes=15) <= df.index[-1] + pd.Timedelta(minutes=5)]
+    if len(bars15) < 25:
+        return None
+    c15 = bars15["Close"]
+    ema20_15 = c15.ewm(span=20, adjust=False).mean()
+    ema50_15 = c15.ewm(span=50, adjust=False).mean()
+    i = len(df)-1
+    if i < 2 or pd.isna(rr.iloc[i]) or pd.isna(atr.iloc[i]) or pd.isna(vwap.iloc[i]):
+        return None
+    vol_avg = float(v.iloc[max(0, i-20):i].mean())
+    vol_ratio = float(v.iloc[i] / vol_avg) if vol_avg > 0 else 0
+    cross_up = e9.iloc[i] > e21.iloc[i] and e9.iloc[i-1] <= e21.iloc[i-1]
+    trend_ok = ema20_15.iloc[-1] > ema50_15.iloc[-1] and c15.iloc[-1] > ema20_15.iloc[-1]
+    if not (cross_up and trend_ok and c.iloc[i] > vwap.iloc[i] and
+            52 <= rr.iloc[i] <= 70 and vol_ratio >= 1.3 and atr.iloc[i] > 0):
+        return None
+    entry = float(c.iloc[i])
+    stop = entry - 1.3 * float(atr.iloc[i])
+    target = entry + 2.0 * float(atr.iloc[i])
+    if stop <= 0:
+        return None
+    return {"entry": entry, "stop": stop, "target": target, "rsi": float(rr.iloc[i]),
+            "volume_ratio": vol_ratio, "time": df.index[i].isoformat(),
+            "atr": float(atr.iloc[i])}
+
+def main():
+    now = datetime.now(TZ)
+    print("BIST 5dk AL-SAT taraması:", now.isoformat())
+    if now.weekday() >= 5 or not (now.hour > 9 or (now.hour == 9 and now.minute >= 55)) or now.hour >= 18:
+        print("BIST işlem penceresi dışında; tarama yapılmadı.")
+        return
+    state, sha, headers = get_state()
+    active = state.get("active")
+    symbols = sorted({str(x).strip().upper() for x in pykap.bist_company_list()
+                      if re.fullmatch(r"[A-Z0-9]{3,6}", str(x).strip().upper())})
+    if len(symbols) < 100:
+        raise RuntimeError(f"BIST pay listesi eksik: {len(symbols)}")
+    print("BIST evreni:", len(symbols))
+    latest_prices = {}
+    candidates = []
+    failed = []
+    for start in range(0, len(symbols), 35):
+        group = symbols[start:start+35]
+        try:
+            data = yf.download([x+".IS" for x in group], period="5d", interval="5m",
+                               auto_adjust=True, group_by="ticker", threads=True,
+                               progress=False, timeout=25)
+        except Exception as e:
+            print("Paket hatası", str(e))
+            failed.extend(group)
+            continue
+        if data is None or data.empty:
+            failed.extend(group)
+            continue
+        for code in group:
+            sym = code + ".IS"
+            try:
+                frame = get_symbol_frame(data, sym, len(group))
+                frame = prepare_closed(frame, now)
+                if frame is None or frame.empty:
+                    failed.append(code)
+                    continue
+                latest_prices[code] = float(frame["Close"].iloc[-1])
+                sig = make_signal(frame)
+                if sig:
+                    sig["symbol"] = code
+                    candidates.append(sig)
+            except Exception as e:
+                print("Sembol hatası", code, str(e))
+                failed.append(code)
+        time.sleep(0.5)
+
+    # Track the one active reference signal; user still places orders manually in Midas.
+    if active:
+        code = active["symbol"]
+        price = latest_prices.get(code)
+        if price is not None:
+            reason = None
+            if price <= float(active["stop"]): reason = "STOP seviyesi"
+            elif price >= float(active["target"]): reason = "HEDEF fiyat"
+            if reason:
+                telegram(f"SAT / ÇIKIŞ SİNYALİ - {code}\nSon fiyat: {price:.2f} TL\nNeden: {reason}\nReferans giriş: {float(active['entry']):.2f} TL")
+                state["active"] = None
+                active = None
+
+    if not active and candidates:
+        candidates.sort(key=lambda x: (x["volume_ratio"], x["rsi"]), reverse=True)
+        s = candidates[0]
+        last_key = f"{s['symbol']}|{s['time']}"
+        if state["last_signal"].get(s["symbol"]) != s["time"]:
+            telegram(f"AL SİNYALİ - {s['symbol']}\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nHedef: {s['target']:.2f} TL\nStop: {s['stop']:.2f} TL\nRSI: {s['rsi']:.1f}\nHacim/önceki 20 mum: {s['volume_ratio']:.2f}x\n15dk trend + 5dk kesişim teyitli.\nÖNEMLİ: Bu referans sinyaldir; Midas emrinin gerçekleştiği anlamına gelmez. Fiyat kaçtıysa peşinden gitme.")
+            state["active"] = s
+            state["last_signal"][s["symbol"]] = s["time"]
+        else:
+            print("Aynı mum için sinyal zaten gönderilmiş.")
+    elif not active:
+        print("AL kriterlerine uyan sinyal yok.")
+    print(f"Değerlendirilen fiyat: {len(latest_prices)} | veri alınamayan: {len(set(failed))} | aday: {len(candidates)}")
+    save_state(state, sha, headers)
+
+if __name__ == "__main__":
+    main()
