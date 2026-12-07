@@ -7,21 +7,22 @@ on:
       - ".github/workflows/intraday-scan.yml"
       - ".github/workflows/intraday_scanner.py"
       - ".github/workflows/flow_metrics.py"
+  # Two long-lived sessions cover the BIST trading day (UTC).
   schedule:
-    - cron: "*/5 7-15 * * 1-5"
+    - cron: "0 7 * * 1-5"
+    - cron: "0 11 * * 1-5"
 
 permissions:
   contents: write
 
-# Do not kill a full-market scan just because the next 5-minute tick arrives.
 concurrency:
   group: bist-intraday-scan
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 245
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,10 +30,25 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: pip install yfinance pandas requests pykap
-      - name: Run BIST intraday scanner
+      - name: Continuously scan BIST during the session
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-        run: python .github/workflows/intraday_scanner.py
+        shell: bash
+        run: |
+          NOW_UTC=$(date -u +%H%M)
+          if [ "$NOW_UTC" -lt "1100" ]; then
+            END_UTC="1055"
+          else
+            END_UTC="1458"
+          fi
+          echo "BIST sürekli tarama başladı. UTC bitiş: $END_UTC"
+          while [ "$(date -u +%H%M)" -lt "$END_UTC" ]; do
+            echo "Yeni tarama turu: $(date -u)"
+            python .github/workflows/intraday_scanner.py
+            echo "Bir sonraki tur için 210 saniye bekleniyor."
+            sleep 210
+          done
+          echo "Bu seansın tarama süresi tamamlandı."
