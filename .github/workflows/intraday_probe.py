@@ -31,3 +31,24 @@ for sembol in SEMBOLLER:
 print(f"SONUC: {basarili}/{len(SEMBOLLER)} sembolde 5 dakikalik veri alindi")
 if basarili < 4:
     raise SystemExit("5 dakikalik veri kapsami yetersiz; canli sinyal sistemi etkinlestirilmedi.")
+
+
+print("\nPAKET TESTI - tarayicinin kullandigi coklu sembol indirmesi")
+paket_semboller = ["THYAO.IS", "ASELS.IS", "AKBNK.IS", "TUPRS.IS", "SISE.IS", "KCHOL.IS"]
+paket = yf.download(tickers=paket_semboller, period="5d", interval="5m",
+                    auto_adjust=True, group_by="ticker", threads=True,
+                    progress=False, timeout=25)
+print("PAKET BOS MU:", paket is None or paket.empty)
+print("PAKET KOLON SEVIYELERI:", paket.columns.names if paket is not None and not paket.empty else None)
+print("PAKET ILK KOLONLAR:", list(paket.columns[:12]) if paket is not None and not paket.empty else None)
+if paket is not None and not paket.empty:
+    for sembol in paket_semboller:
+        try:
+            eslesen = [seviye for seviye in (0,1) if sembol in paket.columns.get_level_values(seviye)]
+            if not eslesen:
+                print("PAKET FAIL", sembol, "sembol kolonlarda yok")
+                continue
+            parca = paket.xs(sembol, axis=1, level=eslesen[0]).dropna(subset=["Close"])
+            print("PAKET OK", sembol, "mum", len(parca), "son", parca.index[-1] if len(parca) else None)
+        except Exception as hata:
+            print("PAKET FAIL", sembol, str(hata))
