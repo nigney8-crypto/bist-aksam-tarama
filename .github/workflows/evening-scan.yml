@@ -2,6 +2,9 @@ name: BIST Evening Scan
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/scanner.py'
   schedule:
     - cron: "30,45 14 * * 1-5"
 
