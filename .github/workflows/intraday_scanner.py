@@ -492,7 +492,11 @@ def main():
         candidate["rank_score"] = rank_signal(candidate)
     # One comparable shortlist score across signal types; type adjustment preserves
     # preference for confirmed AL over support reaction and early watch.
-    ranked_candidates = sorted(candidates, key=lambda x: x["rank_score"], reverse=True)
+    sinyal_onceligi = {"AL": 0, "PATLAMA": 1, "DESTEK_YAKLASIM": 2, "DESTEK": 3, "TAKIP": 4}
+    ranked_candidates = sorted(
+        candidates,
+        key=lambda x: (sinyal_onceligi.get(x["signal_type"], 9), -x["rank_score"])
+    )
     print("SINYAL SIRALAMASI:", [(x["symbol"], x["signal_type"], x["rank_score"]) for x in ranked_candidates])
     sent = 0
     for s in ranked_candidates:
@@ -507,7 +511,7 @@ def main():
             mfi_text = f"{flow['mfi']:.1f}" if flow["mfi"] is not None else "veri yok"
             rs_text = f"%{flow['relative_strength']:.2f}" if flow["relative_strength"] is not None else "veri yok"
             obv_text = "yukarı" if flow["obv_up"] else ("aşağı" if flow["obv_up"] is False else "veri yok")
-            telegram(f"🟢 AL ADAYI | {code}\nNE YAPMALI? Giriş koşullarını kontrol et; fiyat kaçtıysa kovalamayın.\nReferans: {s['entry']:.2f} TL | Hedef: {s['target']:.2f} TL\nNormal stop: {s['stop']:.2f} TL (5dk kapanış) | Acil stop: {s['emergency_stop']:.2f} TL\nPuan: {s['rank_score']:.1f}/100 | RSI: {s['rsi']:.1f} | Hacim: {s['volume_ratio']:.2f}x\nPara akışı: {flow['flow_score']:.1f}/100 | CMF: {cmf_text} | MFI: {mfi_text}\nOBV: {obv_text} | BIST100 farkı: {rs_text}\nNeden? 5dk momentum, 15dk trend, VWAP ve hacim teyidi. Kesin alım emri değildir.")
+            telegram(f"🟢 GÜN İÇİ AL ADAYI | {code}\nNE YAPMALI? Yalnızca gün içi işlem planı olarak değerlendir; fiyat kaçtıysa kovalamayın.\nReferans: {s['entry']:.2f} TL | Hedef: {s['target']:.2f} TL\nNormal stop: {s['stop']:.2f} TL (5dk kapanış) | Acil stop: {s['emergency_stop']:.2f} TL\nPuan: {s['rank_score']:.1f}/100 | RSI: {s['rsi']:.1f} | Hacim: {s['volume_ratio']:.2f}x\nPara akışı: {flow['flow_score']:.1f}/100 | CMF: {cmf_text} | MFI: {mfi_text}\nOBV: {obv_text} | BIST100 farkı: {rs_text}\nNeden? 5dk momentum, 15dk trend, VWAP ve hacim teyidi. GECE TAŞIMA ONAYI DEĞİLDİR; bunun için akşam taraması ayrıca onay vermeli.")
             state["last_signal"][code] = s["time"]
             if state.get("active") is None:
                 state["active"] = s
@@ -515,7 +519,7 @@ def main():
             if state["last_watch"].get(code) == s["time"]:
                 continue
             support = s["support"]
-            telegram(f"🟡 DESTEK TEPKİSİ | {code}\nKARAR: AL\nALIM FİYATI: {s['entry']:.2f} TL civarı (üst sınır: {s['entry'] * 1.003:.2f} TL). Üstüne çıkarsa KOVALAMA.\nHEDEF: {s['target']:.2f} TL\nZARAR-KES: {s['stop']:.2f} TL | ACİL STOP: {s['emergency_stop']:.2f} TL\nDestek: {support['level']:.2f} TL | Önceki test: {support['touches']} | Puan: {s['rank_score']:.1f}/100\nİPTAL: 5dk mum destek altında kapanırsa ALMA. Fiyat alım sınırını geçtiyse yeni sinyal bekle. Bu teknik tarama planıdır; emir göndermez.")
+            telegram(f"🟡 DESTEK TEPKİSİ TAKİBİ | {code}\nKARAR: OTOMATİK AL DEĞİL — yalnızca gün içi tepki adayı.\nReferans fiyat: {s['entry']:.2f} TL (üst sınır: {s['entry'] * 1.003:.2f} TL). Üstüne çıkarsa KOVALAMA.\nHedef: {s['target']:.2f} TL\nİzleme stopu: {s['stop']:.2f} TL | Acil stop: {s['emergency_stop']:.2f} TL\nDestek: {support['level']:.2f} TL | Önceki test: {support['touches']} | Puan: {s['rank_score']:.1f}/100\nİPTAL: 5dk mum destek altında kapanırsa adayı sil. Bu sinyal ertesi güne taşıma onayı değildir; akşam taraması ayrıca değerlendirmelidir.")
             state["last_watch"][code] = s["time"]
         elif s["signal_type"] == "PATLAMA":
             if state["last_signal"].get(code) == s["time"]:
