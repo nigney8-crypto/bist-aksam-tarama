@@ -143,7 +143,7 @@ def detect_support_retest(df, atr_value, vwap_value, rsi_value, volume_ratio):
     low, close, opn = float(current["Low"]), float(current["Close"]), float(current["Open"])
     if abs(low - support) / support > tolerance:
         return None
-    if close <= support or close <= vwap_value or volume_ratio < 1.05 or rsi_value < 45 or rsi_value > 72:
+    if close <= support or volume_ratio < 1.00 or rsi_value < 42 or rsi_value > 76:
         return None
     candle_range = max(float(current["High"]) - low, 1e-9)
     lower_wick = min(opn, close) - low
@@ -166,7 +166,7 @@ def detect_support_retest(df, atr_value, vwap_value, rsi_value, volume_ratio):
 
 
 
-def detect_support_approach(df, atr_value):
+def detect_support_approach(df, atr_value, volume_ratio, rsi_value):
     """Early warning when price approaches a repeatedly tested support, before bounce confirmation."""
     i = len(df) - 1
     start = max(2, i - 48)
@@ -201,7 +201,12 @@ def detect_support_approach(df, atr_value):
         return None
     support = float(pd.Series([x[1] for x in distinct]).median())
     distance_pct = (last_close / support - 1.0) * 100.0
-    if distance_pct < 0.10 or distance_pct > max(0.90, tolerance * 180):
+    if distance_pct < 0.10 or distance_pct > max(1.50, tolerance * 240):
+        return None
+    # Avoid warnings on a confirmed breakdown; keep early setups only while support holds.
+    if last_close < support * (1 - tolerance * 0.50):
+        return None
+    if volume_ratio < 0.90 or rsi_value < 40 or rsi_value > 78:
         return None
     recent = df["Close"].astype(float).iloc[-3:]
     falling_toward = recent.iloc[-1] <= recent.iloc[-2] or float(df["Low"].iloc[-1]) <= support * (1 + tolerance)
@@ -261,7 +266,8 @@ def make_signal(df, benchmark=None):
     atr_value = float(atr.iloc[i])
     support = detect_support_retest(df, atr_value, float(vwap.iloc[i]),
                                     float(rr.iloc[i]), vol_ratio)
-    approach = None if support is not None else detect_support_approach(df, atr_value)
+    approach = None if support is not None else detect_support_approach(
+        df, atr_value, vol_ratio, float(rr.iloc[i]))
     if not confirmed and not early and support is None and approach is None:
         return None
     stop = entry - 1.3 * atr_value
@@ -302,7 +308,7 @@ def rank_signal(signal):
     rr = ((target - entry) / (entry - stop)) if entry > stop > 0 else 0.0
     risk_points = max(0.0, 100.0 - risk_pct * 22.0)
     rr_points = min(100.0, max(0.0, rr * 40.0))
-    type_adjustment = {"AL": 8.0, "DESTEK": 4.0, "TAKIP": -8.0, "DESTEK_YAKLASIM": -14.0}.get(signal.get("signal_type"), 0.0)
+    type_adjustment = {"AL": 8.0, "DESTEK": 4.0, "TAKIP": -8.0, "DESTEK_YAKLASIM": -6.0}.get(signal.get("signal_type"), 0.0)
     score = (0.22 * rsi_points + 0.20 * volume_points + 0.24 * flow_points
              + 0.12 * support_points + 0.10 * risk_points + 0.12 * rr_points
              + type_adjustment)
