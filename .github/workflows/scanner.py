@@ -244,3 +244,5 @@ def tara():
 
 if __name__ == "__main__":
     tara()
+
+# Manual trigger refresh: 2026-12-07 evening scan request.
