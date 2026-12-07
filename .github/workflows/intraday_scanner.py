@@ -128,12 +128,19 @@ def make_signal(df, benchmark=None):
     flow = money_flow_metrics(df, benchmark=benchmark, lookback=20)
     cross_up = e9.iloc[i] > e21.iloc[i] and e9.iloc[i-1] <= e21.iloc[i-1]
     trend_ok = ema20_15.iloc[-1] > ema50_15.iloc[-1] and c15.iloc[-1] > ema20_15.iloc[-1]
-    # Weak distribution pressure is filtered; missing index data stays neutral rather than blocking all signals.
-    flow_ok = ((flow["cmf"] is None or flow["cmf"] > -0.10) and
-               (flow["mfi"] is None or flow["mfi"] >= 48) and
-               (flow["relative_strength"] is None or flow["relative_strength"] >= -0.25))
-    if not (cross_up and trend_ok and c.iloc[i] > vwap.iloc[i] and
-            52 <= rr.iloc[i] <= 70 and vol_ratio >= 1.3 and atr.iloc[i] > 0 and flow_ok):
+    # Catch both fresh EMA crosses and continuing momentum / short-range breakouts.
+    ema_rising = e9.iloc[i] > e9.iloc[i-1] > e9.iloc[i-2]
+    price_momentum = c.iloc[i] > c.iloc[i-1] and c.iloc[i] > e9.iloc[i]
+    prior_high = float(h.iloc[max(0, i-6):i].max())
+    breakout = c.iloc[i] >= prior_high * 0.999
+    continuation = e9.iloc[i] > e21.iloc[i] and ema_rising and price_momentum
+    setup_ok = cross_up or (continuation and (breakout or vol_ratio >= 1.5))
+    # Weak distribution pressure is filtered; missing index data stays neutral.
+    flow_ok = ((flow["cmf"] is None or flow["cmf"] > -0.15) and
+               (flow["mfi"] is None or flow["mfi"] >= 45) and
+               (flow["relative_strength"] is None or flow["relative_strength"] >= -0.50))
+    if not (setup_ok and trend_ok and c.iloc[i] > vwap.iloc[i] and
+            50 <= rr.iloc[i] <= 78 and vol_ratio >= 1.15 and atr.iloc[i] > 0 and flow_ok):
         return None
     entry = float(c.iloc[i])
     stop = entry - 1.3 * float(atr.iloc[i])
@@ -258,22 +265,27 @@ def main():
                 state["active"] = None
                 active = None
 
-    if not active and candidates:
+    if candidates:
         candidates.sort(key=lambda x: (x["flow"]["flow_score"], x["volume_ratio"], x["rsi"]), reverse=True)
-        s = candidates[0]
-        last_key = f"{s['symbol']}|{s['time']}"
-        if state["last_signal"].get(s["symbol"]) != s["time"]:
+        sent = 0
+        for s in candidates:
+            if sent >= 3:
+                break
+            if state["last_signal"].get(s["symbol"]) == s["time"]:
+                continue
             flow = s["flow"]
             cmf_text = f"{flow['cmf']:.3f}" if flow["cmf"] is not None else "veri yok"
             mfi_text = f"{flow['mfi']:.1f}" if flow["mfi"] is not None else "veri yok"
             rs_text = f"%{flow['relative_strength']:.2f}" if flow["relative_strength"] is not None else "veri yok"
             obv_text = "yukarı" if flow["obv_up"] else ("aşağı" if flow["obv_up"] is False else "veri yok")
-            telegram(f"AL SİNYALİ - {s['symbol']}\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nHedef: {s['target']:.2f} TL\nNormal stop (5dk kapanış onayı): {s['stop']:.2f} TL\nAcil stop (mum içi temas): {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f}\nHacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nTahmini alım baskısı: {flow['flow_score']:.1f}/100 | CMF: {cmf_text} | MFI: {mfi_text}\nOBV eğilimi: {obv_text} | BIST100'e göre 25dk fark: {rs_text}\n15dk trend + 5dk kesişim + para akışı filtresi teyitli.\nÖNEMLİ: Bu göstergeler fiyat-hacim türevidir; gerçek alıcı-satıcı dağılımı değildir. Bu referans sinyalidir; Midas emrinin gerçekleştiği anlamına gelmez. Fiyat kaçtıysa peşinden gitme.")
-            state["active"] = s
+            telegram(f"AL ADAYI - {s['symbol']}\\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\\nHedef: {s['target']:.2f} TL\\nNormal stop (5dk kapanış onayı): {s['stop']:.2f} TL\\nAcil stop (mum içi temas): {s['emergency_stop']:.2f} TL\\nRSI: {s['rsi']:.1f}\\nHacim/önceki 20 mum: {s['volume_ratio']:.2f}x\\nTahmini alım baskısı: {flow['flow_score']:.1f}/100 | CMF: {cmf_text} | MFI: {mfi_text}\\nOBV eğilimi: {obv_text} | BIST100'e göre fark: {rs_text}\\nKurulum: yeni EMA kesişimi veya yükselen momentum/kısa tepe kırılımı + 15dk trend + VWAP + hacim teyidi.\\nÖNEMLİ: Bu teknik adaydır, kesin alım talimatı değildir. Fiyat kaçtıysa peşinden gitme.")
             state["last_signal"][s["symbol"]] = s["time"]
-        else:
-            print("Aynı mum için sinyal zaten gönderilmiş.")
-    elif not active:
+            if state.get("active") is None:
+                state["active"] = s
+            sent += 1
+        if sent == 0:
+            print("Bu mumlarda daha önce gönderilmiş aday var.")
+    else:
         print("AL kriterlerine uyan sinyal yok.")
     print(f"Değerlendirilen fiyat: {len(latest_prices)} | veri alınamayan: {len(set(failed))} | aday: {len(candidates)}")
     save_state(state, sha, headers)
