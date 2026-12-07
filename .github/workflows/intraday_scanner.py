@@ -57,7 +57,11 @@ def rsi(s, n=14):
     d = s.diff()
     up = d.clip(lower=0).ewm(alpha=1/n, adjust=False, min_periods=n).mean()
     dn = (-d.clip(upper=0)).ewm(alpha=1/n, adjust=False, min_periods=n).mean()
-    return 100 - 100/(1 + up/dn.replace(0, float("nan")))
+    rs = up / dn.replace(0, float("nan"))
+    result = 100 - 100/(1 + rs)
+    result = result.mask((dn == 0) & (up > 0), 100)
+    result = result.mask((dn == 0) & (up == 0), 50)
+    return result
 
 def get_symbol_frame(data, symbol, batch_size):
     if data is None or data.empty:
