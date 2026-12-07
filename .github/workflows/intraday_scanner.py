@@ -273,7 +273,7 @@ def make_signal(df, benchmark=None):
         stop = support["stop"]
         emergency_stop = support["level"] - max(1.1 * atr_value, support["level"] * 0.007)
         target = support["target"]
-    elif not confirmed and not early and approach is not None:
+    elif not confirmed and approach is not None:
         signal_type = "DESTEK_YAKLASIM"
         stop = approach["level"] - max(0.60 * atr_value, approach["level"] * 0.004)
         emergency_stop = approach["level"] - max(1.1 * atr_value, approach["level"] * 0.007)
