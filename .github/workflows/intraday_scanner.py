@@ -41,6 +41,7 @@ def get_state():
         state = {"active": None, "last_signal": {}}
     state.setdefault("active", None)
     state.setdefault("last_signal", {})
+    state.setdefault("last_watch", {})
     return state, obj["sha"], h
 
 def save_state(state, sha, headers):
@@ -101,19 +102,17 @@ def make_signal(df, benchmark=None):
     if df is None or len(df) < 80:
         return None
     c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"].fillna(0)
-    e9, e21 = c.ewm(span=9, adjust=False).mean(), c.ewm(span=21, adjust=False).mean()
+    e9 = c.ewm(span=9, adjust=False).mean()
+    e21 = c.ewm(span=21, adjust=False).mean()
     rr = rsi(c)
     tr = pd.concat([h-l, (h-c.shift()).abs(), (l-c.shift()).abs()], axis=1).max(axis=1)
     atr = tr.ewm(alpha=1/14, adjust=False, min_periods=14).mean()
-    # Session VWAP, reset each Istanbul trading day.
     typical = (h + l + c) / 3
     day = pd.Series(df.index.date, index=df.index)
     pv = typical * v
     vwap = pv.groupby(day).cumsum() / v.groupby(day).cumsum().replace(0, float("nan"))
-    # Build 15-minute trend from the same 5-minute feed.
     bars15 = df.resample("15min", label="left", closed="left").agg(
         {"Open":"first","High":"max","Low":"min","Close":"last","Volume":"sum"}).dropna()
-    # Exclude a still-forming 15-minute bar.
     bars15 = bars15[bars15.index + pd.Timedelta(minutes=15) <= df.index[-1] + pd.Timedelta(minutes=5)]
     if len(bars15) < 25:
         return None
@@ -127,34 +126,51 @@ def make_signal(df, benchmark=None):
     vol_ratio = float(v.iloc[i] / vol_avg) if vol_avg > 0 else 0
     flow = money_flow_metrics(df, benchmark=benchmark, lookback=20)
     cross_up = e9.iloc[i] > e21.iloc[i] and e9.iloc[i-1] <= e21.iloc[i-1]
-    trend_ok = ema20_15.iloc[-1] > ema50_15.iloc[-1] and c15.iloc[-1] > ema20_15.iloc[-1]
-    # Catch both fresh EMA crosses and continuing momentum / short-range breakouts.
     ema_rising = e9.iloc[i] > e9.iloc[i-1] > e9.iloc[i-2]
     price_momentum = c.iloc[i] > c.iloc[i-1] and c.iloc[i] > e9.iloc[i]
     prior_high = float(h.iloc[max(0, i-6):i].max())
     breakout = c.iloc[i] >= prior_high * 0.999
     continuation = e9.iloc[i] > e21.iloc[i] and ema_rising and price_momentum
-    setup_ok = cross_up or (continuation and (breakout or vol_ratio >= 1.5))
-    # Weak distribution pressure is filtered; missing index data stays neutral.
+    trend_ok = ema20_15.iloc[-1] > ema50_15.iloc[-1] and c15.iloc[-1] > ema20_15.iloc[-1]
+    early_trend_ok = c15.iloc[-1] > ema20_15.iloc[-1] and ema20_15.iloc[-1] >= ema20_15.iloc[-2]
     flow_ok = ((flow["cmf"] is None or flow["cmf"] > -0.15) and
                (flow["mfi"] is None or flow["mfi"] >= 45) and
                (flow["relative_strength"] is None or flow["relative_strength"] >= -0.50))
-    if not (setup_ok and trend_ok and c.iloc[i] > vwap.iloc[i] and
-            50 <= rr.iloc[i] <= 78 and vol_ratio >= 1.15 and atr.iloc[i] > 0 and flow_ok):
+    common_ok = c.iloc[i] > vwap.iloc[i] and atr.iloc[i] > 0 and 48 <= rr.iloc[i] <= 78
+    confirmed = ((cross_up or (continuation and (breakout or vol_ratio >= 1.5))) and
+                 trend_ok and common_ok and rr.iloc[i] >= 50 and
+                 vol_ratio >= 1.15 and flow_ok)
+    early = (not confirmed and (cross_up or (ema_rising and price_momentum and
+             (breakout or vol_ratio >= 1.25))) and early_trend_ok and
+             common_ok and vol_ratio >= 1.05 and
+             (flow["cmf"] is None or flow["cmf"] > -0.25) and
+             (flow["mfi"] is None or flow["mfi"] >= 40))
+    if not confirmed and not early:
         return None
     entry = float(c.iloc[i])
-    stop = entry - 1.3 * float(atr.iloc[i])
-    target = entry + 2.0 * float(atr.iloc[i])
-    if stop <= 0:
-        return None
     atr_value = float(atr.iloc[i])
+    stop = entry - 1.3 * atr_value
     emergency_stop = entry - 2.2 * atr_value
-    if emergency_stop <= 0:
+    if stop <= 0 or emergency_stop <= 0:
         return None
     return {"entry": entry, "stop": stop, "emergency_stop": emergency_stop,
-            "target": target, "rsi": float(rr.iloc[i]),
+            "target": entry + 2.0 * atr_value, "rsi": float(rr.iloc[i]),
             "volume_ratio": vol_ratio, "time": df.index[i].isoformat(),
-            "atr": atr_value, "flow": flow}
+            "atr": atr_value, "flow": flow,
+            "signal_type": "AL" if confirmed else "TAKIP"}
+def download_with_retry(*args, **kwargs):
+    last_error = None
+    for attempt in range(3):
+        try:
+            result = yf.download(*args, **kwargs)
+            if result is not None and not result.empty:
+                return result
+            last_error = RuntimeError("Yahoo boş veri döndürdü")
+        except Exception as exc:
+            last_error = exc
+        if attempt < 2:
+            time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError(f"Yahoo veri isteği 3 denemede başarısız: {last_error}")
 
 def main():
     now = datetime.now(TZ)
@@ -178,7 +194,7 @@ def main():
     benchmark = None
     for index_symbol in ("XU100.IS", "^XU100"):
         try:
-            index_data = yf.download(index_symbol, period="5d", interval="5m",
+            index_data = download_with_retry(index_symbol, period="5d", interval="5m",
                                      auto_adjust=True, progress=False, timeout=25)
             index_frame = get_symbol_frame(index_data, index_symbol, 1)
             benchmark = prepare_closed(index_frame, now)
@@ -196,7 +212,7 @@ def main():
     for start in range(0, len(symbols), batch_size):
         group = symbols[start:start+batch_size]
         try:
-            data = yf.download([x+".IS" for x in group], period="5d", interval="5m",
+            data = download_with_retry([x+".IS" for x in group], period="5d", interval="5m",
                                auto_adjust=True, group_by="ticker", threads=True,
                                progress=False, timeout=25)
         except Exception as e:
@@ -215,6 +231,14 @@ def main():
             try:
                 frame = get_symbol_frame(data, sym, len(group))
                 frame = prepare_closed(frame, now)
+                if frame is None or frame.empty:
+                    # Batch response can omit an individual ticker; retry that ticker alone.
+                    try:
+                        single = download_with_retry(sym, period="5d", interval="5m",
+                                                     auto_adjust=True, progress=False, timeout=25)
+                        frame = prepare_closed(get_symbol_frame(single, sym, 1), now)
+                    except Exception as exc:
+                        print("Tekil veri tekrar hatası", code, str(exc))
                 if frame is None or frame.empty:
                     batch_missing += 1
                     failed.append(code)
@@ -265,28 +289,35 @@ def main():
                 state["active"] = None
                 active = None
 
-    if candidates:
-        candidates.sort(key=lambda x: (x["flow"]["flow_score"], x["volume_ratio"], x["rsi"]), reverse=True)
-        sent = 0
-        for s in candidates:
-            if sent >= 3:
-                break
-            if state["last_signal"].get(s["symbol"]) == s["time"]:
+    confirmed_candidates = [x for x in candidates if x["signal_type"] == "AL"]
+    watch_candidates = [x for x in candidates if x["signal_type"] == "TAKIP"]
+    confirmed_candidates.sort(key=lambda x: (x["flow"]["flow_score"], x["volume_ratio"], x["rsi"]), reverse=True)
+    watch_candidates.sort(key=lambda x: (x["volume_ratio"], x["flow"]["flow_score"], x["rsi"]), reverse=True)
+    sent = 0
+    for s in confirmed_candidates + watch_candidates:
+        if sent >= 3:
+            break
+        code = s["symbol"]
+        if s["signal_type"] == "AL":
+            if state["last_signal"].get(code) == s["time"]:
                 continue
             flow = s["flow"]
             cmf_text = f"{flow['cmf']:.3f}" if flow["cmf"] is not None else "veri yok"
             mfi_text = f"{flow['mfi']:.1f}" if flow["mfi"] is not None else "veri yok"
             rs_text = f"%{flow['relative_strength']:.2f}" if flow["relative_strength"] is not None else "veri yok"
             obv_text = "yukarı" if flow["obv_up"] else ("aşağı" if flow["obv_up"] is False else "veri yok")
-            telegram(f"AL ADAYI - {s['symbol']}\\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\\nHedef: {s['target']:.2f} TL\\nNormal stop (5dk kapanış onayı): {s['stop']:.2f} TL\\nAcil stop (mum içi temas): {s['emergency_stop']:.2f} TL\\nRSI: {s['rsi']:.1f}\\nHacim/önceki 20 mum: {s['volume_ratio']:.2f}x\\nTahmini alım baskısı: {flow['flow_score']:.1f}/100 | CMF: {cmf_text} | MFI: {mfi_text}\\nOBV eğilimi: {obv_text} | BIST100'e göre fark: {rs_text}\\nKurulum: yeni EMA kesişimi veya yükselen momentum/kısa tepe kırılımı + 15dk trend + VWAP + hacim teyidi.\\nÖNEMLİ: Bu teknik adaydır, kesin alım talimatı değildir. Fiyat kaçtıysa peşinden gitme.")
-            state["last_signal"][s["symbol"]] = s["time"]
+            telegram(f"AL ADAYI - {code}\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nHedef: {s['target']:.2f} TL\nNormal stop (5dk kapanış onayı): {s['stop']:.2f} TL\nAcil stop (mum içi temas): {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f}\nHacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nTahmini alım baskısı: {flow['flow_score']:.1f}/100 | CMF: {cmf_text} | MFI: {mfi_text}\nOBV eğilimi: {obv_text} | BIST100'e göre fark: {rs_text}\nKurulum: EMA/momentum + 15dk trend + VWAP + hacim ve para akışı teyidi.\nÖNEMLİ: Teknik adaydır, kesin alım talimatı değildir. Fiyat kaçtıysa peşinden gitme.")
+            state["last_signal"][code] = s["time"]
             if state.get("active") is None:
                 state["active"] = s
-            sent += 1
-        if sent == 0:
-            print("Bu mumlarda daha önce gönderilmiş aday var.")
-    else:
-        print("AL kriterlerine uyan sinyal yok.")
+        else:
+            if state["last_watch"].get(code) == s["time"]:
+                continue
+            telegram(f"ERKEN TAKİP - {code}\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nİzleme hedefi: {s['target']:.2f} TL\nKurulum zayıflama seviyesi: {s['stop']:.2f} TL\nRSI: {s['rsi']:.1f} | Hacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nDurum: Momentum yeni oluşuyor; 15dk görünüm ve hacim henüz tam AL teyidinde değil.\nBu bir AL sinyali değildir; fiyatı kovalamadan teyit bekle.")
+            state["last_watch"][code] = s["time"]
+        sent += 1
+    if sent == 0:
+        print(f"Yeni bildirim yok. AL adayı={len(confirmed_candidates)}, erken takip={len(watch_candidates)}; mevcut mumlar daha önce bildirildi veya koşullar oluşmadı.")
     print(f"Değerlendirilen fiyat: {len(latest_prices)} | veri alınamayan: {len(set(failed))} | aday: {len(candidates)}")
     save_state(state, sha, headers)
 
