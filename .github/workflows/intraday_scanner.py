@@ -59,16 +59,28 @@ def rsi(s, n=14):
     return 100 - 100/(1 + up/dn.replace(0, float("nan")))
 
 def get_symbol_frame(data, symbol, batch_size):
+    if data is None or data.empty:
+        return None
+    symbol = str(symbol).strip().upper()
     if isinstance(data.columns, pd.MultiIndex):
-        for level in (0, 1):
-            vals = data.columns.get_level_values(level)
+        # yfinance versions may return (Ticker, Price) or (Price, Ticker).
+        for level in range(data.columns.nlevels):
+            vals = [str(x).strip().upper() for x in data.columns.get_level_values(level)]
             if symbol in vals:
                 try:
-                    return data.xs(symbol, axis=1, level=level).copy()
-                except Exception:
-                    pass
+                    frame = data.xs(symbol, axis=1, level=level, drop_level=True).copy()
+                    if isinstance(frame.columns, pd.MultiIndex):
+                        frame.columns = frame.columns.get_level_values(-1)
+                    frame.columns = [str(x).strip().title() for x in frame.columns]
+                    return frame
+                except Exception as exc:
+                    print("Kolon ayirma hatasi", symbol, str(exc))
         return None
-    return data.copy() if batch_size == 1 else None
+    if batch_size == 1:
+        frame = data.copy()
+        frame.columns = [str(x).strip().title() for x in frame.columns]
+        return frame
+    return None
 
 def prepare_closed(df, now):
     if df is None or df.empty:
@@ -154,6 +166,7 @@ def main():
     latest_bars = {}
     candidates = []
     failed = []
+    batch_stats = []
     benchmark = None
     for index_symbol in ("XU100.IS", "^XU100"):
         try:
@@ -170,31 +183,40 @@ def main():
             benchmark = None
     if benchmark is None:
         print("BIST100 5dk verisi yok; göreceli güç nötr kabul edilecek.")
-    for start in range(0, len(symbols), 35):
-        group = symbols[start:start+35]
+    # Smaller sequential batches reduce Yahoo throttling and make partial failures isolated.
+    batch_size = 10
+    for start in range(0, len(symbols), batch_size):
+        group = symbols[start:start+batch_size]
         try:
             data = yf.download([x+".IS" for x in group], period="5d", interval="5m",
-                               auto_adjust=True, group_by="ticker", threads=True,
+                               auto_adjust=True, group_by="ticker", threads=False,
                                progress=False, timeout=25)
         except Exception as e:
             print("Paket hatası", str(e))
             failed.extend(group)
             continue
         if data is None or data.empty:
+            print("BATCH BOS", start, group[0], group[-1])
             failed.extend(group)
             continue
+        batch_ok = 0
+        batch_stale = 0
+        batch_missing = 0
         for code in group:
             sym = code + ".IS"
             try:
                 frame = get_symbol_frame(data, sym, len(group))
                 frame = prepare_closed(frame, now)
                 if frame is None or frame.empty:
+                    batch_missing += 1
                     failed.append(code)
                     continue
                 last_time = frame.index[-1]
-                if last_time.date() != now.date() or (now - last_time.to_pydatetime()) > timedelta(minutes=12):
+                if last_time.date() != now.date() or (now - last_time.to_pydatetime()) > timedelta(minutes=20):
+                    batch_stale += 1
                     failed.append(code)
                     continue
+                batch_ok += 1
                 latest_prices[code] = float(frame["Close"].iloc[-1])
                 latest_bars[code] = {"close": float(frame["Close"].iloc[-1]),
                                      "low": float(frame["Low"].iloc[-1]),
@@ -207,8 +229,11 @@ def main():
             except Exception as e:
                 print("Sembol hatası", code, str(e))
                 failed.append(code)
-        time.sleep(0.5)
+        batch_stats.append((start, batch_ok, batch_missing, batch_stale))
+        print(f"BATCH OZET start={start} fiyat={batch_ok} kolon_yok={batch_missing} eski_veri={batch_stale}")
+        time.sleep(0.8)
 
+    print("BATCH TOPLAM:", batch_stats)
     # Track the one active reference signal; user still places orders manually in Midas.
     if active:
         code = active["symbol"]
