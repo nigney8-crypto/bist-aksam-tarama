@@ -91,21 +91,22 @@ def aday_puani(degisim, hacim_orani, rsi, direnc_mesafe, sikisma, flow_score,
                kapanis_konumu, fiyat, sma20, sma20_once):
     """Teknik sıralama puanı; olasılık veya getiri tahmini değildir."""
     if 0.3 <= degisim <= 3.5:
-        momentum = 20.0
+        momentum = 18.0
     elif -0.5 <= degisim < 0.3:
-        momentum = 12.0 + max(0.0, degisim + 0.5) * 10.0
+        momentum = 10.0 + max(0.0, degisim + 0.5) * 8.0
     elif 3.5 < degisim <= 5.5:
-        momentum = max(5.0, 20.0 - (degisim - 3.5) * 7.5)
+        momentum = max(4.0, 18.0 - (degisim - 3.5) * 7.0)
     else:
         momentum = max(0.0, 5.0 - abs(degisim - 5.5) * 1.5)
-    hacim_puani = min(max(hacim_orani, 0.0) / 1.6, 1.0) * 20.0
-    rsi_puani = max(0.0, 15.0 - abs(rsi - 58.0) * 0.55)
-    kapanis_puani = max(0.0, min(1.0, kapanis_konumu)) * 15.0
-    direnc_puani = max(0.0, 15.0 - max(0.0, abs(direnc_mesafe) - 0.5) * 2.5)
+    hacim_puani = min(max(hacim_orani, 0.0) / 1.6, 1.0) * 18.0
+    rsi_puani = max(0.0, 14.0 - abs(rsi - 58.0) * 0.5)
+    kapanis_puani = max(0.0, min(1.0, kapanis_konumu)) * 14.0
+    direnc_puani = max(0.0, 14.0 - max(0.0, abs(direnc_mesafe) - 0.5) * 2.3)
     trend_puani = 10.0 if fiyat > sma20 and sma20 > sma20_once else (5.0 if fiyat > sma20 else 0.0)
-    akis_puani = max(0.0, min(float(flow_score), 100.0)) * 0.15
+    akis_puani = max(0.0, min(float(flow_score), 100.0)) * 0.08
+    sikisma_puani = max(0.0, 4.0 - max(0.0, sikisma - 0.08) * 20.0)
     return round(momentum + hacim_puani + rsi_puani + kapanis_puani +
-                 direnc_puani + trend_puani + akis_puani, 1)
+                 direnc_puani + trend_puani + akis_puani + sikisma_puani, 1)
 
 def tara():
     simdi = datetime.now(IST)
