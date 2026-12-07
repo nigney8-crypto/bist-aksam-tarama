@@ -61,6 +61,43 @@ class SupportDetectionTests(unittest.TestCase):
         )
         self.assertIsNone(result)
 
+    def test_high_volume_range_breakout_is_detected(self):
+        idx = pd.date_range("2026-12-01 10:00", periods=30, freq="5min", tz="Europe/Istanbul")
+        frame = pd.DataFrame({
+            "Open": [100.0] * 30,
+            "High": [100.3] * 30,
+            "Low": [99.7] * 30,
+            "Close": [100.0] * 30,
+            "Volume": [1000.0] * 30,
+        }, index=idx)
+        frame.iloc[-1, frame.columns.get_loc("Open")] = 100.2
+        frame.iloc[-1, frame.columns.get_loc("High")] = 101.4
+        frame.iloc[-1, frame.columns.get_loc("Low")] = 100.1
+        frame.iloc[-1, frame.columns.get_loc("Close")] = 101.2
+        result = scanner.detect_range_breakout(
+            frame, atr_value=0.5, vwap_value=100.0,
+            rsi_value=68.0, volume_ratio=2.2
+        )
+        self.assertIsNotNone(result)
+        self.assertAlmostEqual(result["range_high"], 100.3)
+
+    def test_range_breakout_rejects_low_volume_move(self):
+        idx = pd.date_range("2026-12-01 10:00", periods=30, freq="5min", tz="Europe/Istanbul")
+        frame = pd.DataFrame({
+            "Open": [100.0] * 30, "High": [100.3] * 30,
+            "Low": [99.7] * 30, "Close": [100.0] * 30,
+            "Volume": [1000.0] * 30,
+        }, index=idx)
+        frame.iloc[-1, frame.columns.get_loc("Open")] = 100.2
+        frame.iloc[-1, frame.columns.get_loc("High")] = 101.4
+        frame.iloc[-1, frame.columns.get_loc("Low")] = 100.1
+        frame.iloc[-1, frame.columns.get_loc("Close")] = 101.2
+        result = scanner.detect_range_breakout(
+            frame, atr_value=0.5, vwap_value=100.0,
+            rsi_value=68.0, volume_ratio=1.1
+        )
+        self.assertIsNone(result)
+
     def test_rank_score_is_bounded(self):
         signal = {
             "rsi": 58.0, "volume_ratio": 1.8,
