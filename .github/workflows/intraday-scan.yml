@@ -48,7 +48,7 @@ jobs:
           while [ "$(date -u +%H%M)" -lt "$END_UTC" ]; do
             echo "Yeni tarama turu: $(date -u)"
             python .github/workflows/intraday_scanner.py
-            echo "Bir sonraki tur için 210 saniye bekleniyor."
-            sleep 210
+            echo "Bir sonraki tur için 45 saniye bekleniyor."
+            sleep 45
           done
           echo "Bu seansın tarama süresi tamamlandı."
