@@ -473,7 +473,7 @@ def main():
             if state["last_watch"].get(code) == s["time"]:
                 continue
             support = s["support"]
-            telegram(f"🟡 DESTEK TEPKİSİ | {code}\nKARAR: ALIM ADAYI\nALIM FİYATI: {s['entry']:.2f} TL civarı (üst sınır: {s['entry'] * 1.003:.2f} TL). Üstüne çıkarsa KOVALAMA.\nHEDEF: {s['target']:.2f} TL\nZARAR-KES: {s['stop']:.2f} TL | ACİL STOP: {s['emergency_stop']:.2f} TL\nDestek: {support['level']:.2f} TL | Önceki test: {support['touches']} | Puan: {s['rank_score']:.1f}/100\nİPTAL: 5dk mum destek altında kapanırsa ALMA. Fiyat alım sınırını geçtiyse yeni sinyal bekle. Bu teknik tarama planıdır; emir göndermez.")
+            telegram(f"🟡 DESTEK TEPKİSİ | {code}\nKARAR: AL\nALIM FİYATI: {s['entry']:.2f} TL civarı (üst sınır: {s['entry'] * 1.003:.2f} TL). Üstüne çıkarsa KOVALAMA.\nHEDEF: {s['target']:.2f} TL\nZARAR-KES: {s['stop']:.2f} TL | ACİL STOP: {s['emergency_stop']:.2f} TL\nDestek: {support['level']:.2f} TL | Önceki test: {support['touches']} | Puan: {s['rank_score']:.1f}/100\nİPTAL: 5dk mum destek altında kapanırsa ALMA. Fiyat alım sınırını geçtiyse yeni sinyal bekle. Bu teknik tarama planıdır; emir göndermez.")
             state["last_watch"][code] = s["time"]
         elif s["signal_type"] == "DESTEK_YAKLASIM":
             if state["last_watch"].get(code) == s["time"]:
