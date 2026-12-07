@@ -465,7 +465,7 @@ def main():
             mfi_text = f"{flow['mfi']:.1f}" if flow["mfi"] is not None else "veri yok"
             rs_text = f"%{flow['relative_strength']:.2f}" if flow["relative_strength"] is not None else "veri yok"
             obv_text = "yukarı" if flow["obv_up"] else ("aşağı" if flow["obv_up"] is False else "veri yok")
-            telegram(f"AL ADAYI - {code}\nOrtak tarama puanı: {s['rank_score']:.1f}/100\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nHedef: {s['target']:.2f} TL\nNormal stop (5dk kapanış onayı): {s['stop']:.2f} TL\nAcil stop (mum içi temas): {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f}\nHacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nTahmini alım baskısı: {flow['flow_score']:.1f}/100 | CMF: {cmf_text} | MFI: {mfi_text}\nOBV eğilimi: {obv_text} | BIST100'e göre fark: {rs_text}\nKurulum: EMA/momentum + 15dk trend + VWAP + hacim ve para akışı teyidi.\nÖNEMLİ: Teknik adaydır, kesin alım talimatı değildir. Fiyat kaçtıysa peşinden gitme.")
+            telegram(f"🟢 AL ADAYI | {code}\nNE YAPMALI? Giriş koşullarını kontrol et; fiyat kaçtıysa kovalamayın.\nReferans: {s['entry']:.2f} TL | Hedef: {s['target']:.2f} TL\nNormal stop: {s['stop']:.2f} TL (5dk kapanış) | Acil stop: {s['emergency_stop']:.2f} TL\nPuan: {s['rank_score']:.1f}/100 | RSI: {s['rsi']:.1f} | Hacim: {s['volume_ratio']:.2f}x\nPara akışı: {flow['flow_score']:.1f}/100 | CMF: {cmf_text} | MFI: {mfi_text}\nOBV: {obv_text} | BIST100 farkı: {rs_text}\nNeden? 5dk momentum, 15dk trend, VWAP ve hacim teyidi. Kesin alım emri değildir.")
             state["last_signal"][code] = s["time"]
             if state.get("active") is None:
                 state["active"] = s
@@ -473,18 +473,18 @@ def main():
             if state["last_watch"].get(code) == s["time"]:
                 continue
             support = s["support"]
-            telegram(f"DESTEK TEPKİSİ - {code}\nOrtak tarama puanı: {s['rank_score']:.1f}/100\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nİzlenen destek bölgesi: {support['level']:.2f} TL (yaklaşık %{support['tolerance_pct']:.2f} tolerans)\nAyrı destek testi: {support['touches']}\nHedef: {s['target']:.2f} TL\nNormal stop: {s['stop']:.2f} TL | Acil stop: {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f} | Hacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nDurum: Destek bölgesinden kapanış teyitli tepki adayı. Destek kırılırsa kurulum geçersizdir; bu kesin AL emri değildir.")
+            telegram(f"🟡 DESTEK TEPKİSİ | {code}\nNE YAPMALI? Tepki kapanışla teyit aldı; girişten önce yeni mum ve risk/ödülü kontrol et.\nReferans: {s['entry']:.2f} TL | Destek: {support['level']:.2f} TL\nHedef: {s['target']:.2f} TL | Stop: {s['stop']:.2f} TL | Acil stop: {s['emergency_stop']:.2f} TL\nPuan: {s['rank_score']:.1f}/100 | Test: {support['touches']} | RSI: {s['rsi']:.1f} | Hacim: {s['volume_ratio']:.2f}x\nDestek altı kapanışta kurulum bozulur. Kesin alım emri değildir.")
             state["last_watch"][code] = s["time"]
         elif s["signal_type"] == "DESTEK_YAKLASIM":
             if state["last_watch"].get(code) == s["time"]:
                 continue
             approach = s["support_approach"]
-            telegram(f"DESTEK YAKLAŞIYOR - {code}\nOrtak tarama puanı: {s['rank_score']:.1f}/100\nSon 5dk kapanış: {s['entry']:.2f} TL\nİzlenen destek: {approach['level']:.2f} TL\nDesteğe uzaklık: %{approach['distance_pct']:.2f}\nÖnceki ayrı test: {approach['touches']}\nYaklaşık risk seviyesi: {s['stop']:.2f} TL\nDurum: Fiyat tekrar test edilmiş destek bölgesine yaklaşıyor. Henüz tepki veya AL teyidi yok. Destek kırılırsa işlem düşünme; 5dk kapanışta tepki ve hacim bekle.")
+            telegram(f"🔵 DESTEĞE YAKLAŞTI | {code}\nNE YAPMALI? ŞİMDİ ALMA. Destekte 5dk yukarı dönüş ve hacim artışı bekle.\nSon kapanış: {s['entry']:.2f} TL | Destek: {approach['level']:.2f} TL\nDesteğe uzaklık: %{approach['distance_pct']:.2f} | Önceki test: {approach['touches']}\nYaklaşık risk seviyesi: {s['stop']:.2f} TL | Puan: {s['rank_score']:.1f}/100\nBu erken uyarıdır; tepki ve AL teyidi henüz yok. Destek kırılırsa işlem düşünme.")
             state["last_watch"][code] = s["time"]
         else:
             if state["last_watch"].get(code) == s["time"]:
                 continue
-            telegram(f"ERKEN TAKİP - {code}\nOrtak tarama puanı: {s['rank_score']:.1f}/100\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nİzleme hedefi: {s['target']:.2f} TL\nKurulum zayıflama seviyesi: {s['stop']:.2f} TL\nRSI: {s['rsi']:.1f} | Hacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nDurum: Momentum yeni oluşuyor; 15dk görünüm ve hacim henüz tam AL teyidinde değil.\nBu bir AL sinyali değildir; fiyatı kovalamadan teyit bekle.")
+            telegram(f"🟠 ERKEN TAKİP | {code}\nNE YAPMALI? İzleme listene al; 15dk trend ve yeni 5dk kapanış teyidi gelmeden ALMA.\nSon kapanış: {s['entry']:.2f} TL | İzleme hedefi: {s['target']:.2f} TL\nZayıflama seviyesi: {s['stop']:.2f} TL\nPuan: {s['rank_score']:.1f}/100 | RSI: {s['rsi']:.1f} | Hacim: {s['volume_ratio']:.2f}x\nMomentum erken aşamada; bu AL sinyali değildir.")
             state["last_watch"][code] = s["time"]
         sent += 1
     if sent == 0:
