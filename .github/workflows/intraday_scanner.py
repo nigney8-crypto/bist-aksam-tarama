@@ -215,8 +215,36 @@ def detect_support_approach(df, atr_value, volume_ratio, rsi_value):
     return {"level": support, "touches": len(distinct), "distance_pct": distance_pct,
             "tolerance_pct": tolerance * 100}
 
+def detect_range_breakout(df, atr_value, vwap_value, rsi_value, volume_ratio):
+    """Detect a fresh high-volume break from a tight intraday range."""
+    if df is None or len(df) < 16 or atr_value <= 0:
+        return None
+    prior = df.iloc[-13:-1]
+    current = df.iloc[-1]
+    close = float(current["Close"])
+    prior_high = float(prior["High"].max())
+    prior_low = float(prior["Low"].min())
+    band_pct = (prior_high - prior_low) / max(prior_low, 1e-9) * 100
+    max_band_pct = max(1.30, (3.5 * atr_value / close) * 100)
+    ema9 = df["Close"].astype(float).ewm(span=9, adjust=False).mean()
+    if band_pct > max_band_pct:
+        return None
+    if close < prior_high * 1.001 or close <= vwap_value:
+        return None
+    if volume_ratio < 1.50 or not (50 <= rsi_value <= 82):
+        return None
+    if not (ema9.iloc[-1] > ema9.iloc[-2] and close > ema9.iloc[-1]):
+        return None
+    candle_range = max(float(current["High"]) - float(current["Low"]), 1e-9)
+    upper_wick = float(current["High"]) - close
+    if upper_wick / candle_range > 0.55:
+        return None
+    return {"range_high": prior_high, "range_low": prior_low,
+            "band_pct": band_pct, "volume_ratio": volume_ratio}
+
+
 def make_signal(df, benchmark=None):
-    if df is None or len(df) < 80:
+    if df is None or len(df) < 35:
         return None
     c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"].fillna(0)
     e9 = c.ewm(span=9, adjust=False).mean()
@@ -231,7 +259,7 @@ def make_signal(df, benchmark=None):
     bars15 = df.resample("15min", label="left", closed="left").agg(
         {"Open":"first","High":"max","Low":"min","Close":"last","Volume":"sum"}).dropna()
     bars15 = bars15[bars15.index + pd.Timedelta(minutes=15) <= df.index[-1] + pd.Timedelta(minutes=5)]
-    if len(bars15) < 25:
+    if len(bars15) < 18:
         return None
     c15 = bars15["Close"]
     ema20_15 = c15.ewm(span=20, adjust=False).mean()
@@ -268,13 +296,20 @@ def make_signal(df, benchmark=None):
                                     float(rr.iloc[i]), vol_ratio)
     approach = None if support is not None else detect_support_approach(
         df, atr_value, vol_ratio, float(rr.iloc[i]))
-    if not confirmed and not early and support is None and approach is None:
+    range_breakout = detect_range_breakout(
+        df, atr_value, float(vwap.iloc[i]), float(rr.iloc[i]), vol_ratio)
+    if not confirmed and not early and support is None and approach is None and range_breakout is None:
         return None
     stop = entry - 1.3 * atr_value
     emergency_stop = entry - 2.2 * atr_value
     target = entry + 2.0 * atr_value
     signal_type = "AL" if confirmed else "TAKIP"
-    if not confirmed and support is not None:
+    if not confirmed and range_breakout is not None:
+        signal_type = "PATLAMA"
+        stop = min(entry - 1.0 * atr_value, range_breakout["range_high"] - 0.25 * atr_value)
+        emergency_stop = min(entry - 1.8 * atr_value, range_breakout["range_low"] - 0.20 * atr_value)
+        target = entry + 1.8 * max(entry - stop, 0.01)
+    elif not confirmed and support is not None:
         signal_type = "DESTEK"
         stop = support["stop"]
         emergency_stop = support["level"] - max(1.1 * atr_value, support["level"] * 0.007)
@@ -290,7 +325,8 @@ def make_signal(df, benchmark=None):
             "target": target, "rsi": float(rr.iloc[i]),
             "volume_ratio": vol_ratio, "time": df.index[i].isoformat(),
             "atr": atr_value, "flow": flow, "support": support,
-            "signal_type": signal_type, "support_approach": approach}
+            "signal_type": signal_type, "support_approach": approach,
+            "range_breakout": range_breakout}
 def rank_signal(signal):
     """Heuristic 0-100 shortlist score; not a probability or validated trading edge."""
     rsi_value = float(signal.get("rsi", 50))
@@ -308,7 +344,7 @@ def rank_signal(signal):
     rr = ((target - entry) / (entry - stop)) if entry > stop > 0 else 0.0
     risk_points = max(0.0, 100.0 - risk_pct * 22.0)
     rr_points = min(100.0, max(0.0, rr * 40.0))
-    type_adjustment = {"AL": 8.0, "DESTEK": 4.0, "TAKIP": -8.0, "DESTEK_YAKLASIM": -6.0}.get(signal.get("signal_type"), 0.0)
+    type_adjustment = {"AL": 8.0, "DESTEK": 4.0, "TAKIP": -8.0, "DESTEK_YAKLASIM": -6.0, "PATLAMA": 5.0}.get(signal.get("signal_type"), 0.0)
     score = (0.22 * rsi_points + 0.20 * volume_points + 0.24 * flow_points
              + 0.12 * support_points + 0.10 * risk_points + 0.12 * rr_points
              + type_adjustment)
@@ -481,6 +517,14 @@ def main():
             support = s["support"]
             telegram(f"🟡 DESTEK TEPKİSİ | {code}\nKARAR: AL\nALIM FİYATI: {s['entry']:.2f} TL civarı (üst sınır: {s['entry'] * 1.003:.2f} TL). Üstüne çıkarsa KOVALAMA.\nHEDEF: {s['target']:.2f} TL\nZARAR-KES: {s['stop']:.2f} TL | ACİL STOP: {s['emergency_stop']:.2f} TL\nDestek: {support['level']:.2f} TL | Önceki test: {support['touches']} | Puan: {s['rank_score']:.1f}/100\nİPTAL: 5dk mum destek altında kapanırsa ALMA. Fiyat alım sınırını geçtiyse yeni sinyal bekle. Bu teknik tarama planıdır; emir göndermez.")
             state["last_watch"][code] = s["time"]
+        elif s["signal_type"] == "PATLAMA":
+            if state["last_signal"].get(code) == s["time"]:
+                continue
+            rb = s["range_breakout"]
+            telegram(f"🚀 HACİMLİ KIRILIM | {code}\nKARAR: KIRILIM AL ADAYI — sadece kapanış teyidiyle değerlendir.\nReferans: {s['entry']:.2f} TL | Üst alım sınırı: {s['entry'] * 1.003:.2f} TL\nHedef: {s['target']:.2f} TL | Stop: {s['stop']:.2f} TL | Acil stop: {s['emergency_stop']:.2f} TL\nYatay bant: {rb['range_low']:.2f}–{rb['range_high']:.2f} TL (%{rb['band_pct']:.2f})\nHacim: {s['volume_ratio']:.2f}x | RSI: {s['rsi']:.1f} | Puan: {s['rank_score']:.1f}/100\nİPTAL: Fiyat üst alım sınırını aştıysa kovalamayın; kırılım seviyesi altına kapanışta işlemden vazgeçin.")
+            state["last_signal"][code] = s["time"]
+            if state.get("active") is None:
+                state["active"] = s
         elif s["signal_type"] == "DESTEK_YAKLASIM":
             if state["last_watch"].get(code) == s["time"]:
                 continue
