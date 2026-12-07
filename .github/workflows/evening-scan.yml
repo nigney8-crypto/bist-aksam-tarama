@@ -5,8 +5,9 @@ on:
   push:
     paths:
       - '.github/workflows/scanner.py'
+      - '.github/workflows/flow_metrics.py'
   schedule:
-    - cron: "30,45 14 * * 1-5"
+    - cron: "50,55 14 * * 1-5"
 
 jobs:
   scan:
