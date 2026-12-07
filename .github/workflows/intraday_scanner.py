@@ -166,17 +166,13 @@ def main():
     state, sha, headers = get_state()
     active = state.get("active")
     symbols = sorted({str(x).strip().upper() for x in pykap.bist_company_list()
-                      if re.fullmatch(r"[A-Z0-9]{3,6}", str(x).strip().upper())} | {"TRALT"})
+                      if re.fullmatch(r"[A-Z0-9]{3,6}", str(x).strip().upper())})
     if len(symbols) < 100:
         raise RuntimeError(f"BIST pay listesi eksik: {len(symbols)}")
     print("BIST evreni:", len(symbols))
     latest_prices = {}
     latest_bars = {}
     candidates = []
-    tralt_signal = None
-    tralt_price = None
-    tralt_bar_time = None
-    tralt_data_failed = False
     failed = []
     batch_stats = []
     benchmark = None
@@ -227,22 +223,14 @@ def main():
                 if last_time.date() != now.date() or (now - last_time.to_pydatetime()) > timedelta(minutes=10):
                     batch_stale += 1
                     failed.append(code)
-                    if code == "TRALT":
-                        tralt_data_failed = True
-                        tralt_bar_time = last_time.strftime("%H:%M")
                     continue
                 batch_ok += 1
                 latest_prices[code] = float(frame["Close"].iloc[-1])
-                if code == "TRALT":
-                    tralt_price = float(frame["Close"].iloc[-1])
-                    tralt_bar_time = last_time.strftime("%H:%M")
                 latest_bars[code] = {"close": float(frame["Close"].iloc[-1]),
                                      "low": float(frame["Low"].iloc[-1]),
                                      "high": float(frame["High"].iloc[-1]),
                                      "time": last_time.isoformat()}
                 sig = make_signal(frame, benchmark=benchmark)
-                if code == "TRALT":
-                    tralt_signal = sig
                 if sig:
                     sig["symbol"] = code
                     candidates.append(sig)
@@ -254,17 +242,6 @@ def main():
         time.sleep(0.2)
 
     print("BATCH TOPLAM:", batch_stats)
-    # Always report the requested TRALT check separately, even when it is not an AL candidate.
-    if tralt_price is not None:
-        if tralt_signal:
-            telegram(f"TRALT ÖZEL TARAMA - AL ADAYI\\n5dk kapanış: {tralt_signal['entry']:.2f} TL\\nHedef: {tralt_signal['target']:.2f} TL\\nNormal stop: {tralt_signal['stop']:.2f} TL\\nAcil stop: {tralt_signal['emergency_stop']:.2f} TL\\nRSI: {tralt_signal['rsi']:.1f} | Hacim: {tralt_signal['volume_ratio']:.2f}x\\nVeri saati: {tralt_bar_time}\\nBu teknik adaydır; kesin alım talimatı değildir.")
-        else:
-            telegram(f"TRALT ÖZEL TARAMA - ŞU AN AL SİNYALİ YOK\\nSon 5dk kapanış: {tralt_price:.2f} TL\\nVeri saati: {tralt_bar_time}\\nTRALT verisi alındı ancak EMA/momentum, 15dk trend, VWAP, RSI, hacim ve para akışı koşullarının tamamı birlikte oluşmadı. Peşinden alım yapılmaz.")
-    else:
-        if tralt_data_failed and tralt_bar_time:
-            telegram(f"TRALT ÖZEL TARAMA - VERİ ESKİ, SİNYAL DEĞERLENDİRİLMEDİ\\nSon alınan mum: {tralt_bar_time}\\nVeri 10 dakikadan eski olduğu için AL/AL SİNYALİ YOK sonucu üretilmedi. Güncel veri bekleniyor.")
-        else:
-            telegram("TRALT ÖZEL TARAMA - 5dk veri alınamadı. Bu turda teknik değerlendirme yapılamadı.")
     # Track the one active reference signal; user still places orders manually in Midas.
     if active:
         code = active["symbol"]
