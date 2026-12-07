@@ -87,16 +87,25 @@ def tekil_hisse_verisi_al(hisse):
     return None
 
 
-def aday_puani(degisim, hacim_orani, rsi, direnc_mesafe, sikisma, flow_score):
-    # Bu puan olasılık değildir; teknik özellikleri sıralamak için kullanılan heuristiktir.
-    hacim_puani = min(hacim_orani / 1.8, 1.0) * 25
-    yakinlik_puani = max(0.0, 1.0 - abs(direnc_mesafe) / 4.0) * 20
-    sikisma_puani = max(0.0, 1.0 - max(0.0, sikisma - 0.08) / 0.16) * 15
-    rsi_puani = max(0.0, 1.0 - abs(rsi - 58.0) / 25.0) * 15
-    momentum_puani = max(0.0, 1.0 - abs(degisim - 1.5) / 5.0) * 10
-    para_akisi_puani = max(0.0, min(float(flow_score), 100.0)) * 0.15
-    return round(hacim_puani + yakinlik_puani + sikisma_puani +
-                 rsi_puani + momentum_puani + para_akisi_puani, 1)
+def aday_puani(degisim, hacim_orani, rsi, direnc_mesafe, sikisma, flow_score,
+               kapanis_konumu, fiyat, sma20, sma20_once):
+    """Teknik sıralama puanı; olasılık veya getiri tahmini değildir."""
+    if 0.3 <= degisim <= 3.5:
+        momentum = 20.0
+    elif -0.5 <= degisim < 0.3:
+        momentum = 12.0 + max(0.0, degisim + 0.5) * 10.0
+    elif 3.5 < degisim <= 5.5:
+        momentum = max(5.0, 20.0 - (degisim - 3.5) * 7.5)
+    else:
+        momentum = max(0.0, 5.0 - abs(degisim - 5.5) * 1.5)
+    hacim_puani = min(max(hacim_orani, 0.0) / 1.6, 1.0) * 20.0
+    rsi_puani = max(0.0, 15.0 - abs(rsi - 58.0) * 0.55)
+    kapanis_puani = max(0.0, min(1.0, kapanis_konumu)) * 15.0
+    direnc_puani = max(0.0, 15.0 - max(0.0, abs(direnc_mesafe) - 0.5) * 2.5)
+    trend_puani = 10.0 if fiyat > sma20 and sma20 > sma20_once else (5.0 if fiyat > sma20 else 0.0)
+    akis_puani = max(0.0, min(float(flow_score), 100.0)) * 0.15
+    return round(momentum + hacim_puani + rsi_puani + kapanis_puani +
+                 direnc_puani + trend_puani + akis_puani, 1)
 
 def tara():
     simdi = datetime.now(IST)
@@ -215,37 +224,23 @@ def tara():
 
                 veri_degerlendirilen += 1
 
-                # Ertesi gün için erken hazırlık: direnç çevresi + hacim + sıkışma.
-                # Zaten aşırı yükselmiş hisseleri özellikle dışarıda bırak.
-                # Endeks verisi yoksa piyasa rejimi teyit edilemediği için daha seçici ol.
-                if benchmark is None:
-                    if not (0.0 <= degisim <= 3.5):
-                        continue
-                    if hacim_orani < 1.30:
-                        continue
-                    if not (50 <= rsi <= 72):
-                        continue
-                    if gun_ici_zirve_uzaklik > 1.2:
-                        continue
-                else:
-                    if not (-1.0 <= degisim <= 4.5):
-                        continue
-                    if hacim_orani < 1.10:
-                        continue
-                    if not (46 <= rsi <= 76):
-                        continue
-                    if gun_ici_zirve_uzaklik > 2.0:
-                        continue
-                if fiyat <= sma20 or sma20 <= sma20_once:
+                # Sert eleme yalnızca bariz zayıf/aşırı riskli profilleri dışarıda bırakır.
+                # Diğer teknik özellikler puanlanır; hepsinin aynı anda tutması gerekmez.
+                kapanis_konumu = ((fiyat - float(dusuk.iloc[-1])) /
+                                  max(0.000001, float(yuksek.iloc[-1]) - float(dusuk.iloc[-1])))
+                if degisim < -2.0 or degisim > 7.5:
                     continue
-                if not (-3.0 <= direnc_mesafe <= 1.5):
+                if hacim_orani < 0.65 or rsi < 38 or rsi > 82:
                     continue
-                if sikisma > 0.22:
+                if fiyat < sma20 * 0.97 or kapanis_konumu < 0.45:
                     continue
 
                 flow = money_flow_metrics(veri, benchmark=benchmark, lookback=20)
                 puan = aday_puani(degisim, hacim_orani, rsi, direnc_mesafe,
-                                  sikisma, flow.get("flow_score", 50))
+                                  sikisma, flow.get("flow_score", 50),
+                                  kapanis_konumu, fiyat, sma20, sma20_once)
+                if puan < 45:
+                    continue
 
                 # Kapanışa yakın izleme/alım bölgesi; emir değildir.
                 giris_alt = fiyat * 0.997
@@ -268,7 +263,7 @@ def tara():
         time.sleep(1)
 
     adaylar.sort(key=lambda x: x["puan"], reverse=True)
-    secilenler = adaylar[:1]
+    secilenler = adaylar[:3]
     kapsam_yuzdesi = (veri_degerlendirilen / len(hisseler) * 100.0) if hisseler else 0.0
 
     mesaj = (
@@ -293,7 +288,7 @@ def tara():
             "Sırf listeyi doldurmak için zayıf aday eklenmedi.\n"
         )
     else:
-        mesaj += "TEK EN GÜÇLÜ KAPANIŞ ÖNCESİ / ERTESİ SABAH ADAYI (puan olasılık değildir):\n\n"
+        mesaj += "ÖNE ÇIKAN EN FAZLA 3 KAPANIŞ ÖNCESİ / ERTESİ SABAH ADAYI (puan olasılık değildir):\n\n"
         for sira, s in enumerate(secilenler, 1):
             mesaj += (
                 f"{sira}) {s['hisse']} | Teknik puan: {s['puan']}/100\n"
@@ -307,8 +302,8 @@ def tara():
             )
 
     mesaj += (
-        "Filtre: 20g direnç yakınlığı, daralan fiyat aralığı, artan normalize hacim, "
-        "yükselen SMA20 ve RSI. Bu sıralama tavan tahmini/garantisi değildir. "
+        "Yeni yöntem: momentum, normalize hacim, RSI, kapanış gücü, direnç yakınlığı, trend ve fiyat-hacim akışı puanlanır; tüm koşulların aynı anda oluşması beklenmez. "
+        "Bu sıralama tavan tahmini/garantisi değildir. "
         "Ertesi gün açılışta gap varsa fiyat kovalanmamalı; stop ve hedefler mekanik referanstır."
     )
     telegram(mesaj)
@@ -319,4 +314,4 @@ if __name__ == "__main__":
 
 # Manual trigger refresh: 2026-12-07 evening scan request.
 
-# Overnight momentum filter tightened: require at least 1.10x normalized volume; report one candidate only.
+# Scored ranking: relaxed intersection filter; report up to three candidates.
