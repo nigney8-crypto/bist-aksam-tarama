@@ -184,12 +184,12 @@ def main():
     if benchmark is None:
         print("BIST100 5dk verisi yok; göreceli güç nötr kabul edilecek.")
     # Smaller sequential batches reduce Yahoo throttling and make partial failures isolated.
-    batch_size = 10
+    batch_size = 35
     for start in range(0, len(symbols), batch_size):
         group = symbols[start:start+batch_size]
         try:
             data = yf.download([x+".IS" for x in group], period="5d", interval="5m",
-                               auto_adjust=True, group_by="ticker", threads=False,
+                               auto_adjust=True, group_by="ticker", threads=True,
                                progress=False, timeout=25)
         except Exception as e:
             print("Paket hatası", str(e))
@@ -231,7 +231,7 @@ def main():
                 failed.append(code)
         batch_stats.append((start, batch_ok, batch_missing, batch_stale))
         print(f"BATCH OZET start={start} fiyat={batch_ok} kolon_yok={batch_missing} eski_veri={batch_stale}")
-        time.sleep(0.8)
+        time.sleep(0.2)
 
     print("BATCH TOPLAM:", batch_stats)
     # Track the one active reference signal; user still places orders manually in Midas.
