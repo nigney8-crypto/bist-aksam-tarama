@@ -7,6 +7,7 @@ on:
       - ".github/workflows/intraday-scan.yml"
       - ".github/workflows/intraday_scanner.py"
       - ".github/workflows/flow_metrics.py"
+      - ".github/workflows/test_intraday_strategy.py"
   # Two long-lived sessions cover the BIST trading day (UTC).
   schedule:
     - cron: "0 7 * * 1-5"
