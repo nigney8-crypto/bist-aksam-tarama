@@ -16,6 +16,8 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: pip install yfinance pandas requests pykap
+      - name: Validate scanner syntax
+        run: python -m py_compile .github/workflows/scanner.py .github/workflows/flow_metrics.py
       - name: Run scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
