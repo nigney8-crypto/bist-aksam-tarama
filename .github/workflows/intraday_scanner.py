@@ -102,6 +102,69 @@ def prepare_closed(df, now):
         return None
     return df.dropna(subset=["Close", "High", "Low"])
 
+def detect_support_retest(df, atr_value, vwap_value, rsi_value, volume_ratio):
+    """Find a confirmed third-or-later retest of a prior intraday support cluster."""
+    i = len(df) - 1
+    start = max(2, i - 48)
+    lows = df["Low"].astype(float)
+    pivots = []
+    # Only use completed bars strictly before the current signal bar.
+    for j in range(start + 2, i - 2):
+        if (lows.iloc[j] <= lows.iloc[j-1] and lows.iloc[j] <= lows.iloc[j-2]
+                and lows.iloc[j] <= lows.iloc[j+1] and lows.iloc[j] <= lows.iloc[j+2]):
+            pivots.append((j, float(lows.iloc[j])))
+    if len(pivots) < 2 or atr_value <= 0:
+        return None
+    tolerance = max(0.0035, min(0.006, 0.30 * atr_value / float(df["Close"].iloc[-1])))
+    clusters = []
+    for idx, price in pivots:
+        placed = False
+        for cluster in clusters:
+            center = sum(x[1] for x in cluster) / len(cluster)
+            if abs(price - center) / center <= tolerance:
+                cluster.append((idx, price))
+                placed = True
+                break
+        if not placed:
+            clusters.append([(idx, price)])
+    clusters = [c for c in clusters if len(c) >= 2]
+    if not clusters:
+        return None
+    cluster = max(clusters, key=lambda c: (len(c), c[-1][0]))
+    # Touches must be separated; a single sideways cluster is not multiple tests.
+    distinct = []
+    for point in cluster:
+        if not distinct or point[0] - distinct[-1][0] >= 4:
+            distinct.append(point)
+    if len(distinct) < 2:
+        return None
+    support = float(pd.Series([x[1] for x in distinct]).median())
+    current = df.iloc[-1]
+    low, close, opn = float(current["Low"]), float(current["Close"]), float(current["Open"])
+    if abs(low - support) / support > tolerance:
+        return None
+    if close <= support or close <= vwap_value or volume_ratio < 1.05 or rsi_value < 45 or rsi_value > 72:
+        return None
+    candle_range = max(float(current["High"]) - low, 1e-9)
+    lower_wick = min(opn, close) - low
+    if close <= opn and lower_wick / candle_range < 0.35:
+        return None
+    risk_stop = support - max(0.60 * atr_value, support * 0.004)
+    risk = close - risk_stop
+    if risk <= 0:
+        return None
+    # Prefer a nearby overhead resistance, but never accept less than 1.2R.
+    prior_highs = df["High"].iloc[max(0, i-36):i].astype(float)
+    overhead = prior_highs[prior_highs > close * 1.002]
+    target = close + 1.8 * risk
+    if len(overhead):
+        nearest = float(overhead.min())
+        if nearest >= close + 1.2 * risk:
+            target = min(target, nearest)
+    return {"level": support, "touches": len(distinct), "stop": risk_stop,
+            "target": target, "tolerance_pct": tolerance * 100}
+
+
 def make_signal(df, benchmark=None):
     if df is None or len(df) < 80:
         return None
@@ -149,19 +212,28 @@ def make_signal(df, benchmark=None):
              common_ok and vol_ratio >= 1.05 and
              (flow["cmf"] is None or flow["cmf"] > -0.25) and
              (flow["mfi"] is None or flow["mfi"] >= 40))
-    if not confirmed and not early:
-        return None
     entry = float(c.iloc[i])
     atr_value = float(atr.iloc[i])
+    support = detect_support_retest(df, atr_value, float(vwap.iloc[i]),
+                                    float(rr.iloc[i]), vol_ratio)
+    if not confirmed and not early and support is None:
+        return None
     stop = entry - 1.3 * atr_value
     emergency_stop = entry - 2.2 * atr_value
-    if stop <= 0 or emergency_stop <= 0:
+    target = entry + 2.0 * atr_value
+    signal_type = "AL" if confirmed else "TAKIP"
+    if not confirmed and support is not None:
+        signal_type = "DESTEK"
+        stop = support["stop"]
+        emergency_stop = support["level"] - max(1.1 * atr_value, support["level"] * 0.007)
+        target = support["target"]
+    if stop <= 0 or emergency_stop <= 0 or target <= entry:
         return None
     return {"entry": entry, "stop": stop, "emergency_stop": emergency_stop,
-            "target": entry + 2.0 * atr_value, "rsi": float(rr.iloc[i]),
+            "target": target, "rsi": float(rr.iloc[i]),
             "volume_ratio": vol_ratio, "time": df.index[i].isoformat(),
-            "atr": atr_value, "flow": flow,
-            "signal_type": "AL" if confirmed else "TAKIP"}
+            "atr": atr_value, "flow": flow, "support": support,
+            "signal_type": signal_type}
 def download_with_retry(*args, **kwargs):
     last_error = None
     for attempt in range(3):
@@ -294,11 +366,13 @@ def main():
                 active = None
 
     confirmed_candidates = [x for x in candidates if x["signal_type"] == "AL"]
+    support_candidates = [x for x in candidates if x["signal_type"] == "DESTEK"]
     watch_candidates = [x for x in candidates if x["signal_type"] == "TAKIP"]
     confirmed_candidates.sort(key=lambda x: (x["flow"]["flow_score"], x["volume_ratio"], x["rsi"]), reverse=True)
+    support_candidates.sort(key=lambda x: (x["support"]["touches"], x["volume_ratio"], x["flow"]["flow_score"]), reverse=True)
     watch_candidates.sort(key=lambda x: (x["volume_ratio"], x["flow"]["flow_score"], x["rsi"]), reverse=True)
     sent = 0
-    for s in confirmed_candidates + watch_candidates:
+    for s in confirmed_candidates + support_candidates + watch_candidates:
         if sent >= 3:
             break
         code = s["symbol"]
@@ -314,6 +388,12 @@ def main():
             state["last_signal"][code] = s["time"]
             if state.get("active") is None:
                 state["active"] = s
+        elif s["signal_type"] == "DESTEK":
+            if state["last_watch"].get(code) == s["time"]:
+                continue
+            support = s["support"]
+            telegram(f"DESTEK TEPKİSİ - {code}\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nİzlenen destek bölgesi: {support['level']:.2f} TL (yaklaşık %{support['tolerance_pct']:.2f} tolerans)\nAyrı destek testi: {support['touches']}\nHedef: {s['target']:.2f} TL\nNormal stop: {s['stop']:.2f} TL | Acil stop: {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f} | Hacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nDurum: Destek bölgesinden kapanış teyitli tepki adayı. Destek kırılırsa kurulum geçersizdir; bu kesin AL emri değildir.")
+            state["last_watch"][code] = s["time"]
         else:
             if state["last_watch"].get(code) == s["time"]:
                 continue
