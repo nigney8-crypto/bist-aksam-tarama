@@ -45,6 +45,48 @@ def rsi_hesapla(kapanis):
     rs = ort_kazanc / ort_kayip.replace(0, float("nan"))
     return 100 - (100 / (1 + rs))
 
+def sembol_cercevesi(paket, sembol, grup_boyutu):
+    """yfinance'in farklı MultiIndex kolon sıralamalarını güvenli biçimde çözer."""
+    if paket is None or paket.empty:
+        return None
+    if isinstance(paket.columns, pd.MultiIndex):
+        for seviye in range(paket.columns.nlevels):
+            degerler = [str(x).strip().upper() for x in paket.columns.get_level_values(seviye)]
+            if sembol.upper() in degerler:
+                try:
+                    veri = paket.xs(sembol.upper(), axis=1, level=seviye, drop_level=True).copy()
+                    if isinstance(veri.columns, pd.MultiIndex):
+                        veri.columns = veri.columns.get_level_values(-1)
+                    veri.columns = [str(x).strip().title() for x in veri.columns]
+                    return veri
+                except Exception as hata:
+                    print("Kolon ayırma hatası", sembol, str(hata))
+        return None
+    if grup_boyutu == 1:
+        veri = paket.copy()
+        veri.columns = [str(x).strip().title() for x in veri.columns]
+        return veri
+    return None
+
+
+def tekil_hisse_verisi_al(hisse):
+    """Eksik kalan sembolü tekil olarak iki kez yeniden dener."""
+    son_hata = None
+    for deneme in range(2):
+        try:
+            veri = yf.download(hisse + ".IS", period="3mo", interval="1d",
+                               auto_adjust=True, progress=False, threads=False,
+                               timeout=20)
+            if veri is not None and not veri.empty:
+                return sembol_cercevesi(veri, hisse + ".IS", 1)
+            son_hata = "Yahoo boş veri döndürdü"
+        except Exception as hata:
+            son_hata = str(hata)
+        time.sleep(1)
+    print("Tekil veri alınamadı", hisse, son_hata)
+    return None
+
+
 def aday_puani(degisim, hacim_orani, rsi, direnc_mesafe, sikisma, flow_score):
     # Bu puan olasılık değildir; teknik özellikleri sıralamak için kullanılan heuristiktir.
     hacim_puani = min(hacim_orani / 1.8, 1.0) * 25
@@ -65,18 +107,24 @@ def tara():
     adaylar, veri_alinamayan = [], []
     veri_degerlendirilen = 0
     benchmark = None
+    benchmark_sembol = None
 
     for index_symbol in ("XU100.IS", "^XU100"):
         try:
             endeks = yf.download(index_symbol, period="3mo", interval="1d",
-                                 auto_adjust=True, progress=False)
+                                 auto_adjust=True, progress=False, threads=False, timeout=20)
             if isinstance(endeks.columns, pd.MultiIndex):
-                endeks = endeks.xs(index_symbol, axis=1, level=0)
-            if endeks is not None and not endeks.empty:
+                endeks = sembol_cercevesi(endeks, index_symbol, 1)
+            if endeks is not None and not endeks.empty and "Close" in endeks.columns:
                 benchmark = endeks
+                benchmark_sembol = index_symbol
                 break
         except Exception as hata:
-            print("Endeks verisi alınamadı:", str(hata))
+            print("Endeks verisi alınamadı:", index_symbol, str(hata))
+    if benchmark is None:
+        print("UYARI: BIST100 endeks verisi yok; gece taşıma filtresi sıkılaştırılacak.")
+    else:
+        print("BIST100 karşılaştırma verisi:", benchmark_sembol)
 
     # 17:30 taramasında seansın yaklaşık %94'ü tamamlanmış olur.
     seans_dakikasi = max(30, min(480, (simdi.hour * 60 + simdi.minute) - 10 * 60))
@@ -102,19 +150,12 @@ def tara():
         for hisse in grup:
             sembol = hisse + ".IS"
             try:
-                if isinstance(paket.columns, pd.MultiIndex):
-                    if sembol not in paket.columns.get_level_values(0):
-                        veri_alinamayan.append(hisse)
-                        continue
-                    veri = paket[sembol].copy()
-                elif len(grup) == 1:
-                    veri = paket.copy()
-                else:
-                    veri_alinamayan.append(hisse)
-                    continue
-
+                veri = sembol_cercevesi(paket, sembol, len(grup))
                 gerekli = {"Open", "High", "Low", "Close", "Volume"}
-                if not gerekli.issubset(set(veri.columns)):
+                if veri is None or not gerekli.issubset(set(veri.columns)):
+                    # Paket yanıtında kaybolan sembolü tekil istekle tekrar dene.
+                    veri = tekil_hisse_verisi_al(hisse)
+                if veri is None or not gerekli.issubset(set(veri.columns)):
                     veri_alinamayan.append(hisse)
                     continue
 
@@ -166,17 +207,28 @@ def tara():
 
                 # Ertesi gün için erken hazırlık: direnç çevresi + hacim + sıkışma.
                 # Zaten aşırı yükselmiş hisseleri özellikle dışarıda bırak.
-                if not (-1.0 <= degisim <= 4.5):
-                    continue
-                if hacim_orani < 1.10:
-                    continue
+                # Endeks verisi yoksa piyasa rejimi teyit edilemediği için daha seçici ol.
+                if benchmark is None:
+                    if not (0.0 <= degisim <= 3.5):
+                        continue
+                    if hacim_orani < 1.30:
+                        continue
+                    if not (50 <= rsi <= 72):
+                        continue
+                    if gun_ici_zirve_uzaklik > 1.2:
+                        continue
+                else:
+                    if not (-1.0 <= degisim <= 4.5):
+                        continue
+                    if hacim_orani < 1.10:
+                        continue
+                    if not (46 <= rsi <= 76):
+                        continue
+                    if gun_ici_zirve_uzaklik > 2.0:
+                        continue
                 if fiyat <= sma20 or sma20 <= sma20_once:
                     continue
-                if not (46 <= rsi <= 76):
-                    continue
                 if not (-3.0 <= direnc_mesafe <= 1.5):
-                    continue
-                if gun_ici_zirve_uzaklik > 2.0:
                     continue
                 if sikisma > 0.22:
                     continue
@@ -212,7 +264,8 @@ def tara():
         "BIST KAPANIŞ ÖNCESİ / ERTESİ GÜN ADAY TARAMASI\n"
         f"Tarih: {bugun.strftime('%d.%m.%Y')} | Saat: {simdi.strftime('%H:%M')}\n"
         f"Pay listesi: {len(hisseler)} | Güncel verisi değerlendirilen: {veri_degerlendirilen}\n"
-        f"Verisi eksik/eski: {len(set(veri_alinamayan))}\n\n"
+        f"Verisi eksik/eski: {len(set(veri_alinamayan))}\n"
+        f"BIST100 filtresi: {benchmark_sembol if benchmark is not None else 'VERİ YOK — sıkı filtre uygulandı'}\n\n"
     )
 
     if not secilenler:
