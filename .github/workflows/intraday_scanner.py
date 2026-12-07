@@ -152,6 +152,7 @@ def make_signal(df, benchmark=None):
 def main():
     now = datetime.now(TZ)
     print("BIST 5dk AL-SAT taraması:", now.isoformat())
+    print("Tetikleyici: zamanlanmış veya kod güncellemesi; son kapanmış 5dk mumlar kullanılacak.")
     if now.weekday() >= 5 or not (now.hour > 9 or (now.hour == 9 and now.minute >= 55)) or now.hour >= 18:
         print("BIST işlem penceresi dışında; tarama yapılmadı.")
         return
