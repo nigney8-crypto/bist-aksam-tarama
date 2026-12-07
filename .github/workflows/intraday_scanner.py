@@ -244,7 +244,7 @@ def detect_range_breakout(df, atr_value, vwap_value, rsi_value, volume_ratio):
 
 
 def make_signal(df, benchmark=None):
-    if df is None or len(df) < 35:
+    if df is None or len(df) < 20:
         return None
     c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"].fillna(0)
     e9 = c.ewm(span=9, adjust=False).mean()
@@ -259,7 +259,7 @@ def make_signal(df, benchmark=None):
     bars15 = df.resample("15min", label="left", closed="left").agg(
         {"Open":"first","High":"max","Low":"min","Close":"last","Volume":"sum"}).dropna()
     bars15 = bars15[bars15.index + pd.Timedelta(minutes=15) <= df.index[-1] + pd.Timedelta(minutes=5)]
-    if len(bars15) < 18:
+    if len(bars15) < 8:
         return None
     c15 = bars15["Close"]
     ema20_15 = c15.ewm(span=20, adjust=False).mean()
