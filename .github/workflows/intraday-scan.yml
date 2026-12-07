@@ -13,9 +13,10 @@ on:
 permissions:
   contents: write
 
+# Do not kill a full-market scan just because the next 5-minute tick arrives.
 concurrency:
   group: bist-intraday-scan
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   scan:
