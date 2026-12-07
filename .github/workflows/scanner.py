@@ -259,19 +259,22 @@ def tara():
 
     adaylar.sort(key=lambda x: x["puan"], reverse=True)
     secilenler = adaylar[:1]
+    kapsam_yuzdesi = (veri_degerlendirilen / len(hisseler) * 100.0) if hisseler else 0.0
 
     mesaj = (
         "BIST KAPANIŞ ÖNCESİ / ERTESİ GÜN ADAY TARAMASI\n"
         f"Tarih: {bugun.strftime('%d.%m.%Y')} | Saat: {simdi.strftime('%H:%M')}\n"
         f"Pay listesi: {len(hisseler)} | Güncel verisi değerlendirilen: {veri_degerlendirilen}\n"
         f"Verisi eksik/eski: {len(set(veri_alinamayan))}\n"
+        f"Değerlendirilebilir veri kapsamı: %{kapsam_yuzdesi:.1f}\n"
         f"BIST100 filtresi: {benchmark_sembol if benchmark is not None else 'VERİ YOK — sıkı filtre uygulandı'}\n\n"
     )
 
     if not secilenler:
         mesaj += (
-            "Bugün erken kırılım kriterlerine uyan güvenilir aday çıkmadı. "
-            "Sırf 3 hisse göndermek için zayıf aday eklenmedi.\n"
+            f"Değerlendirilebilen {veri_degerlendirilen} pay içinde erken kırılım kriterlerine uyan güvenilir aday çıkmadı. "
+            f"{len(set(veri_alinamayan))} sembolde veri eksik/eski olduğu için sonuç tam evreni temsil etmeyebilir. "
+            "Sırf listeyi doldurmak için zayıf aday eklenmedi.\n"
         )
     else:
         mesaj += "TEK EN GÜÇLÜ KAPANIŞ ÖNCESİ / ERTESİ SABAH ADAYI (puan olasılık değildir):\n\n"
