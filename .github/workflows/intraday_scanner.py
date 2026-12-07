@@ -234,6 +234,33 @@ def make_signal(df, benchmark=None):
             "volume_ratio": vol_ratio, "time": df.index[i].isoformat(),
             "atr": atr_value, "flow": flow, "support": support,
             "signal_type": signal_type}
+def rank_signal(signal):
+    """Heuristic 0-100 shortlist score; not a probability or validated trading edge."""
+    rsi_value = float(signal.get("rsi", 50))
+    # Momentum is preferred in the middle range; stretched RSI is penalized.
+    rsi_points = max(0.0, 100.0 - abs(rsi_value - 62.0) * 2.4)
+    volume_points = min(100.0, max(0.0, (float(signal.get("volume_ratio", 0)) - 1.0) * 35.0))
+    flow_points = float(signal.get("flow", {}).get("flow_score", 50.0))
+    support = signal.get("support")
+    support_points = min(100.0, 45.0 + 18.0 * max(0, int(support.get("touches", 0)) - 1)) if support else 35.0
+    # Penalize wide risk and reward/risk below 1.5; do not reward a distant target blindly.
+    entry = float(signal.get("entry", 0))
+    stop = float(signal.get("stop", 0))
+    target = float(signal.get("target", 0))
+    risk_pct = ((entry - stop) / entry * 100.0) if entry > 0 else 100.0
+    rr = ((target - entry) / (entry - stop)) if entry > stop > 0 else 0.0
+    risk_points = max(0.0, 100.0 - risk_pct * 22.0)
+    rr_points = min(100.0, max(0.0, rr * 40.0))
+    type_adjustment = {"AL": 8.0, "DESTEK": 4.0, "TAKIP": -8.0}.get(signal.get("signal_type"), 0.0)
+    score = (0.22 * rsi_points + 0.20 * volume_points + 0.24 * flow_points
+             + 0.12 * support_points + 0.10 * risk_points + 0.12 * rr_points
+             + type_adjustment)
+    # High RSI is a chase-risk flag, especially for early-watch alerts.
+    if rsi_value >= 75:
+        score -= 12.0
+    return round(max(0.0, min(100.0, score)), 1)
+
+
 def download_with_retry(*args, **kwargs):
     last_error = None
     for attempt in range(3):
@@ -368,11 +395,14 @@ def main():
     confirmed_candidates = [x for x in candidates if x["signal_type"] == "AL"]
     support_candidates = [x for x in candidates if x["signal_type"] == "DESTEK"]
     watch_candidates = [x for x in candidates if x["signal_type"] == "TAKIP"]
-    confirmed_candidates.sort(key=lambda x: (x["flow"]["flow_score"], x["volume_ratio"], x["rsi"]), reverse=True)
-    support_candidates.sort(key=lambda x: (x["support"]["touches"], x["volume_ratio"], x["flow"]["flow_score"]), reverse=True)
-    watch_candidates.sort(key=lambda x: (x["volume_ratio"], x["flow"]["flow_score"], x["rsi"]), reverse=True)
+    for candidate in candidates:
+        candidate["rank_score"] = rank_signal(candidate)
+    # One comparable shortlist score across signal types; type adjustment preserves
+    # preference for confirmed AL over support reaction and early watch.
+    ranked_candidates = sorted(candidates, key=lambda x: x["rank_score"], reverse=True)
+    print("SINYAL SIRALAMASI:", [(x["symbol"], x["signal_type"], x["rank_score"]) for x in ranked_candidates])
     sent = 0
-    for s in confirmed_candidates + support_candidates + watch_candidates:
+    for s in ranked_candidates:
         if sent >= 3:
             break
         code = s["symbol"]
@@ -384,7 +414,7 @@ def main():
             mfi_text = f"{flow['mfi']:.1f}" if flow["mfi"] is not None else "veri yok"
             rs_text = f"%{flow['relative_strength']:.2f}" if flow["relative_strength"] is not None else "veri yok"
             obv_text = "yukarı" if flow["obv_up"] else ("aşağı" if flow["obv_up"] is False else "veri yok")
-            telegram(f"AL ADAYI - {code}\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nHedef: {s['target']:.2f} TL\nNormal stop (5dk kapanış onayı): {s['stop']:.2f} TL\nAcil stop (mum içi temas): {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f}\nHacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nTahmini alım baskısı: {flow['flow_score']:.1f}/100 | CMF: {cmf_text} | MFI: {mfi_text}\nOBV eğilimi: {obv_text} | BIST100'e göre fark: {rs_text}\nKurulum: EMA/momentum + 15dk trend + VWAP + hacim ve para akışı teyidi.\nÖNEMLİ: Teknik adaydır, kesin alım talimatı değildir. Fiyat kaçtıysa peşinden gitme.")
+            telegram(f"AL ADAYI - {code}\nOrtak tarama puanı: {s['rank_score']:.1f}/100\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nHedef: {s['target']:.2f} TL\nNormal stop (5dk kapanış onayı): {s['stop']:.2f} TL\nAcil stop (mum içi temas): {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f}\nHacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nTahmini alım baskısı: {flow['flow_score']:.1f}/100 | CMF: {cmf_text} | MFI: {mfi_text}\nOBV eğilimi: {obv_text} | BIST100'e göre fark: {rs_text}\nKurulum: EMA/momentum + 15dk trend + VWAP + hacim ve para akışı teyidi.\nÖNEMLİ: Teknik adaydır, kesin alım talimatı değildir. Fiyat kaçtıysa peşinden gitme.")
             state["last_signal"][code] = s["time"]
             if state.get("active") is None:
                 state["active"] = s
@@ -392,12 +422,12 @@ def main():
             if state["last_watch"].get(code) == s["time"]:
                 continue
             support = s["support"]
-            telegram(f"DESTEK TEPKİSİ - {code}\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nİzlenen destek bölgesi: {support['level']:.2f} TL (yaklaşık %{support['tolerance_pct']:.2f} tolerans)\nAyrı destek testi: {support['touches']}\nHedef: {s['target']:.2f} TL\nNormal stop: {s['stop']:.2f} TL | Acil stop: {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f} | Hacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nDurum: Destek bölgesinden kapanış teyitli tepki adayı. Destek kırılırsa kurulum geçersizdir; bu kesin AL emri değildir.")
+            telegram(f"DESTEK TEPKİSİ - {code}\nOrtak tarama puanı: {s['rank_score']:.1f}/100\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nİzlenen destek bölgesi: {support['level']:.2f} TL (yaklaşık %{support['tolerance_pct']:.2f} tolerans)\nAyrı destek testi: {support['touches']}\nHedef: {s['target']:.2f} TL\nNormal stop: {s['stop']:.2f} TL | Acil stop: {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f} | Hacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nDurum: Destek bölgesinden kapanış teyitli tepki adayı. Destek kırılırsa kurulum geçersizdir; bu kesin AL emri değildir.")
             state["last_watch"][code] = s["time"]
         else:
             if state["last_watch"].get(code) == s["time"]:
                 continue
-            telegram(f"ERKEN TAKİP - {code}\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nİzleme hedefi: {s['target']:.2f} TL\nKurulum zayıflama seviyesi: {s['stop']:.2f} TL\nRSI: {s['rsi']:.1f} | Hacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nDurum: Momentum yeni oluşuyor; 15dk görünüm ve hacim henüz tam AL teyidinde değil.\nBu bir AL sinyali değildir; fiyatı kovalamadan teyit bekle.")
+            telegram(f"ERKEN TAKİP - {code}\nOrtak tarama puanı: {s['rank_score']:.1f}/100\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nİzleme hedefi: {s['target']:.2f} TL\nKurulum zayıflama seviyesi: {s['stop']:.2f} TL\nRSI: {s['rsi']:.1f} | Hacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nDurum: Momentum yeni oluşuyor; 15dk görünüm ve hacim henüz tam AL teyidinde değil.\nBu bir AL sinyali değildir; fiyatı kovalamadan teyit bekle.")
             state["last_watch"][code] = s["time"]
         sent += 1
     if sent == 0:
