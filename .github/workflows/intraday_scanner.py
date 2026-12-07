@@ -224,9 +224,12 @@ def main():
                     failed.append(code)
                     continue
                 last_time = frame.index[-1]
-                if last_time.date() != now.date() or (now - last_time.to_pydatetime()) > timedelta(minutes=20):
+                if last_time.date() != now.date() or (now - last_time.to_pydatetime()) > timedelta(minutes=10):
                     batch_stale += 1
                     failed.append(code)
+                    if code == "TRALT":
+                        tralt_data_failed = True
+                        tralt_bar_time = last_time.strftime("%H:%M")
                     continue
                 batch_ok += 1
                 latest_prices[code] = float(frame["Close"].iloc[-1])
@@ -258,7 +261,10 @@ def main():
         else:
             telegram(f"TRALT ÖZEL TARAMA - ŞU AN AL SİNYALİ YOK\\nSon 5dk kapanış: {tralt_price:.2f} TL\\nVeri saati: {tralt_bar_time}\\nTRALT verisi alındı ancak EMA/momentum, 15dk trend, VWAP, RSI, hacim ve para akışı koşullarının tamamı birlikte oluşmadı. Peşinden alım yapılmaz.")
     else:
-        telegram("TRALT ÖZEL TARAMA - 5dk veri alınamadı. Bu turda teknik değerlendirme yapılamadı.")
+        if tralt_data_failed and tralt_bar_time:
+            telegram(f"TRALT ÖZEL TARAMA - VERİ ESKİ, SİNYAL DEĞERLENDİRİLMEDİ\\nSon alınan mum: {tralt_bar_time}\\nVeri 10 dakikadan eski olduğu için AL/AL SİNYALİ YOK sonucu üretilmedi. Güncel veri bekleniyor.")
+        else:
+            telegram("TRALT ÖZEL TARAMA - 5dk veri alınamadı. Bu turda teknik değerlendirme yapılamadı.")
     # Track the one active reference signal; user still places orders manually in Midas.
     if active:
         code = active["symbol"]
