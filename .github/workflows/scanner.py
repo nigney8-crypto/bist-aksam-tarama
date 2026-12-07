@@ -168,7 +168,7 @@ def tara():
                 # Zaten aşırı yükselmiş hisseleri özellikle dışarıda bırak.
                 if not (-1.0 <= degisim <= 4.5):
                     continue
-                if hacim_orani < 0.80:
+                if hacim_orani < 1.10:
                     continue
                 if fiyat <= sma20 or sma20 <= sma20_once:
                     continue
@@ -206,7 +206,7 @@ def tara():
         time.sleep(1)
 
     adaylar.sort(key=lambda x: x["puan"], reverse=True)
-    secilenler = adaylar[:3]
+    secilenler = adaylar[:1]
 
     mesaj = (
         "BIST KAPANIŞ ÖNCESİ / ERTESİ GÜN ADAY TARAMASI\n"
@@ -221,7 +221,7 @@ def tara():
             "Sırf 3 hisse göndermek için zayıf aday eklenmedi.\n"
         )
     else:
-        mesaj += "EN FAZLA 3 ERKEN KIRILIM ADAYI (puan olasılık değildir):\n\n"
+        mesaj += "TEK EN GÜÇLÜ KAPANIŞ ÖNCESİ / ERTESİ SABAH ADAYI (puan olasılık değildir):\n\n"
         for sira, s in enumerate(secilenler, 1):
             mesaj += (
                 f"{sira}) {s['hisse']} | Teknik puan: {s['puan']}/100\n"
@@ -246,3 +246,5 @@ if __name__ == "__main__":
     tara()
 
 # Manual trigger refresh: 2026-12-07 evening scan request.
+
+# Overnight momentum filter tightened: require at least 1.10x normalized volume; report one candidate only.
