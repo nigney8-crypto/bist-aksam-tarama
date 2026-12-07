@@ -165,6 +165,51 @@ def detect_support_retest(df, atr_value, vwap_value, rsi_value, volume_ratio):
             "target": target, "tolerance_pct": tolerance * 100}
 
 
+
+def detect_support_approach(df, atr_value):
+    """Early warning when price approaches a repeatedly tested support, before bounce confirmation."""
+    i = len(df) - 1
+    start = max(2, i - 48)
+    lows = df["Low"].astype(float)
+    pivots = []
+    for j in range(start + 2, i - 2):
+        if (lows.iloc[j] <= lows.iloc[j-1] and lows.iloc[j] <= lows.iloc[j-2]
+                and lows.iloc[j] <= lows.iloc[j+1] and lows.iloc[j] <= lows.iloc[j+2]):
+            pivots.append((j, float(lows.iloc[j])))
+    if len(pivots) < 2 or atr_value <= 0:
+        return None
+    last_close = float(df["Close"].iloc[-1])
+    tolerance = max(0.0035, min(0.006, 0.30 * atr_value / last_close))
+    clusters = []
+    for idx, price in pivots:
+        for cluster in clusters:
+            center = sum(x[1] for x in cluster) / len(cluster)
+            if abs(price - center) / center <= tolerance:
+                cluster.append((idx, price))
+                break
+        else:
+            clusters.append([(idx, price)])
+    clusters = [x for x in clusters if len(x) >= 2]
+    if not clusters:
+        return None
+    cluster = max(clusters, key=lambda x: (len(x), x[-1][0]))
+    distinct = []
+    for point in cluster:
+        if not distinct or point[0] - distinct[-1][0] >= 4:
+            distinct.append(point)
+    if len(distinct) < 2:
+        return None
+    support = float(pd.Series([x[1] for x in distinct]).median())
+    distance_pct = (last_close / support - 1.0) * 100.0
+    if distance_pct < 0.10 or distance_pct > max(0.90, tolerance * 180):
+        return None
+    recent = df["Close"].astype(float).iloc[-3:]
+    falling_toward = recent.iloc[-1] <= recent.iloc[-2] or float(df["Low"].iloc[-1]) <= support * (1 + tolerance)
+    if not falling_toward:
+        return None
+    return {"level": support, "touches": len(distinct), "distance_pct": distance_pct,
+            "tolerance_pct": tolerance * 100}
+
 def make_signal(df, benchmark=None):
     if df is None or len(df) < 80:
         return None
@@ -216,7 +261,8 @@ def make_signal(df, benchmark=None):
     atr_value = float(atr.iloc[i])
     support = detect_support_retest(df, atr_value, float(vwap.iloc[i]),
                                     float(rr.iloc[i]), vol_ratio)
-    if not confirmed and not early and support is None:
+    approach = None if support is not None else detect_support_approach(df, atr_value)
+    if not confirmed and not early and support is None and approach is None:
         return None
     stop = entry - 1.3 * atr_value
     emergency_stop = entry - 2.2 * atr_value
@@ -227,13 +273,18 @@ def make_signal(df, benchmark=None):
         stop = support["stop"]
         emergency_stop = support["level"] - max(1.1 * atr_value, support["level"] * 0.007)
         target = support["target"]
+    elif not confirmed and not early and approach is not None:
+        signal_type = "DESTEK_YAKLASIM"
+        stop = approach["level"] - max(0.60 * atr_value, approach["level"] * 0.004)
+        emergency_stop = approach["level"] - max(1.1 * atr_value, approach["level"] * 0.007)
+        target = entry + 1.5 * max(entry - stop, 0.01)
     if stop <= 0 or emergency_stop <= 0 or target <= entry:
         return None
     return {"entry": entry, "stop": stop, "emergency_stop": emergency_stop,
             "target": target, "rsi": float(rr.iloc[i]),
             "volume_ratio": vol_ratio, "time": df.index[i].isoformat(),
             "atr": atr_value, "flow": flow, "support": support,
-            "signal_type": signal_type}
+            "signal_type": signal_type, "support_approach": approach}
 def rank_signal(signal):
     """Heuristic 0-100 shortlist score; not a probability or validated trading edge."""
     rsi_value = float(signal.get("rsi", 50))
@@ -251,7 +302,7 @@ def rank_signal(signal):
     rr = ((target - entry) / (entry - stop)) if entry > stop > 0 else 0.0
     risk_points = max(0.0, 100.0 - risk_pct * 22.0)
     rr_points = min(100.0, max(0.0, rr * 40.0))
-    type_adjustment = {"AL": 8.0, "DESTEK": 4.0, "TAKIP": -8.0}.get(signal.get("signal_type"), 0.0)
+    type_adjustment = {"AL": 8.0, "DESTEK": 4.0, "TAKIP": -8.0, "DESTEK_YAKLASIM": -14.0}.get(signal.get("signal_type"), 0.0)
     score = (0.22 * rsi_points + 0.20 * volume_points + 0.24 * flow_points
              + 0.12 * support_points + 0.10 * risk_points + 0.12 * rr_points
              + type_adjustment)
@@ -423,6 +474,12 @@ def main():
                 continue
             support = s["support"]
             telegram(f"DESTEK TEPKİSİ - {code}\nOrtak tarama puanı: {s['rank_score']:.1f}/100\n5dk kapanış referans fiyatı: {s['entry']:.2f} TL\nİzlenen destek bölgesi: {support['level']:.2f} TL (yaklaşık %{support['tolerance_pct']:.2f} tolerans)\nAyrı destek testi: {support['touches']}\nHedef: {s['target']:.2f} TL\nNormal stop: {s['stop']:.2f} TL | Acil stop: {s['emergency_stop']:.2f} TL\nRSI: {s['rsi']:.1f} | Hacim/önceki 20 mum: {s['volume_ratio']:.2f}x\nDurum: Destek bölgesinden kapanış teyitli tepki adayı. Destek kırılırsa kurulum geçersizdir; bu kesin AL emri değildir.")
+            state["last_watch"][code] = s["time"]
+        elif s["signal_type"] == "DESTEK_YAKLASIM":
+            if state["last_watch"].get(code) == s["time"]:
+                continue
+            approach = s["support_approach"]
+            telegram(f"DESTEK YAKLAŞIYOR - {code}\nOrtak tarama puanı: {s['rank_score']:.1f}/100\nSon 5dk kapanış: {s['entry']:.2f} TL\nİzlenen destek: {approach['level']:.2f} TL\nDesteğe uzaklık: %{approach['distance_pct']:.2f}\nÖnceki ayrı test: {approach['touches']}\nYaklaşık risk seviyesi: {s['stop']:.2f} TL\nDurum: Fiyat tekrar test edilmiş destek bölgesine yaklaşıyor. Henüz tepki veya AL teyidi yok. Destek kırılırsa işlem düşünme; 5dk kapanışta tepki ve hacim bekle.")
             state["last_watch"][code] = s["time"]
         else:
             if state["last_watch"].get(code) == s["time"]:
