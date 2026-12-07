@@ -30,6 +30,8 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: pip install yfinance pandas requests pykap
+      - name: Validate scanner Python syntax
+        run: python -m py_compile .github/workflows/intraday_scanner.py .github/workflows/flow_metrics.py
       - name: Continuously scan BIST during the session
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
