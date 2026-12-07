@@ -119,14 +119,20 @@ def tara():
                 zirveye_uzaklik = (gun_yuksegi - son) / gun_yuksegi * 100
                 flow = money_flow_metrics(veri, benchmark=benchmark, lookback=20)
 
-                if not (0.8 <= gunluk_degisim <= 6): continue
-                if hacim_orani < 1.2: continue
+                # Kapanış öncesi ertesi güne taşınabilecek momentumu ara.
+                # Eski %6 üst sınırı, güçlü tavan adayı hisseleri (ör. sert ivmelenenler) baştan eliyordu.
+                if gunluk_degisim < 0.5: continue
+                if hacim_orani < 1.10: continue
                 if son <= ort20: continue
-                if not (55 <= rsi <= 75): continue
-                if zirveye_uzaklik > 1.5: continue
+                if not (50 <= rsi <= 85): continue
+                if zirveye_uzaklik > 2.5: continue
 
-                teknik_puan = gunluk_degisim + min(hacim_orani, 3) * 2 + (rsi - 50) / 10
-                puan = teknik_puan + flow["flow_score"] * 0.08
+                # Sert yükselişi cezalandırma; hacim, kapanışın gün içi zirveye yakınlığı
+                # ve trendi birlikte puanla. Bu bir izleme sıralamasıdır, alım garantisi değildir.
+                zirve_gucu = max(0.0, 2.5 - zirveye_uzaklik)
+                teknik_puan = min(gunluk_degisim, 12) * 1.2 + min(hacim_orani, 5) * 3
+                teknik_puan += max(0.0, rsi - 50) * 0.12 + zirve_gucu * 1.5
+                puan = teknik_puan + flow["flow_score"] * 0.04
                 adaylar.append({"hisse": hisse, "fiyat": son, "degisim": gunluk_degisim,
                                 "hacim": hacim_orani, "rsi": rsi, "puan": puan, "flow": flow})
             except Exception as hata:
