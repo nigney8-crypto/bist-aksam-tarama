@@ -105,6 +105,14 @@ def tara():
     print(f"Güncel BIST pay listesi: {len(hisseler)} kod")
 
     adaylar, veri_alinamayan = [], []
+    veri_sorunlari = {}
+    veri_ornekleri = {}
+    def sorun_kaydet(sembol, neden):
+        veri_alinamayan.append(sembol)
+        veri_sorunlari[neden] = veri_sorunlari.get(neden, 0) + 1
+        veri_ornekleri.setdefault(neden, [])
+        if len(veri_ornekleri[neden]) < 8:
+            veri_ornekleri[neden].append(sembol)
     veri_degerlendirilen = 0
     benchmark = None
     benchmark_sembol = None
@@ -138,12 +146,14 @@ def tara():
                                 group_by="ticker", threads=True)
         except Exception as hata:
             print("Veri paketi hatası:", str(hata))
-            veri_alinamayan.extend(grup)
+            for sembol in grup:
+                sorun_kaydet(sembol, "toplu_istek_hatasi")
             time.sleep(1)
             continue
 
         if paket is None or paket.empty:
-            veri_alinamayan.extend(grup)
+            for sembol in grup:
+                sorun_kaydet(sembol, "toplu_istek_bos")
             time.sleep(1)
             continue
 
@@ -156,18 +166,18 @@ def tara():
                     # Paket yanıtında kaybolan sembolü tekil istekle tekrar dene.
                     veri = tekil_hisse_verisi_al(hisse)
                 if veri is None or not gerekli.issubset(set(veri.columns)):
-                    veri_alinamayan.append(hisse)
+                    sorun_kaydet(hisse, "veri_yok_veya_kolon_eksik")
                     continue
 
                 veri = veri.dropna(subset=["Close", "High", "Low", "Volume"])
                 if len(veri) < 30:
-                    veri_alinamayan.append(hisse)
+                    sorun_kaydet(hisse, "gecmis_veri_30_gunden_az")
                     continue
 
                 # Kapanış öncesi güncel seans verisi yoksa eski veriyi aday gibi göstermiyoruz.
                 son_tarih = pd.Timestamp(veri.index[-1]).date()
                 if son_tarih != bugun:
-                    veri_alinamayan.append(hisse)
+                    sorun_kaydet(hisse, "son_veri_guncel_tarih_degil")
                     continue
 
                 kapanis = veri["Close"].astype(float)
@@ -178,13 +188,13 @@ def tara():
                 fiyat = float(kapanis.iloc[-1])
                 onceki = float(kapanis.iloc[-2])
                 if fiyat <= 0 or onceki <= 0:
-                    veri_alinamayan.append(hisse)
+                    sorun_kaydet(hisse, "gecersiz_fiyat")
                     continue
 
                 degisim = (fiyat / onceki - 1.0) * 100.0
                 ort_hacim = float(hacim.iloc[-21:-1].mean())
                 if ort_hacim <= 0:
-                    veri_alinamayan.append(hisse)
+                    sorun_kaydet(hisse, "ortalama_hacim_yok")
                     continue
 
                 # Gün içi kısmi hacmi, seansın geçen süresine göre normalize et.
@@ -194,7 +204,7 @@ def tara():
                 rsi = float(rsi_hesapla(kapanis).iloc[-1])
                 onceki_direnc = float(yuksek.iloc[-21:-1].max())
                 if onceki_direnc <= 0 or pd.isna(rsi) or pd.isna(sma20):
-                    veri_alinamayan.append(hisse)
+                    sorun_kaydet(hisse, "teknik_gosterge_hesaplanamadi")
                     continue
 
                 direnc_mesafe = (fiyat / onceki_direnc - 1.0) * 100.0
@@ -253,7 +263,7 @@ def tara():
                 })
             except Exception as hata:
                 print(hisse, "işleme hatası:", str(hata))
-                veri_alinamayan.append(hisse)
+                sorun_kaydet(hisse, "isleme_hatasi")
 
         time.sleep(1)
 
@@ -269,6 +279,12 @@ def tara():
         f"Değerlendirilebilir veri kapsamı: %{kapsam_yuzdesi:.1f}\n"
         f"BIST100 filtresi: {benchmark_sembol if benchmark is not None else 'VERİ YOK — sıkı filtre uygulandı'}\n\n"
     )
+    if veri_sorunlari:
+        mesaj += "VERİ SORUNU DAĞILIMI:\n"
+        for neden, adet in sorted(veri_sorunlari.items(), key=lambda x: x[1], reverse=True):
+            ornek = ", ".join(veri_ornekleri.get(neden, []))
+            mesaj += f"- {neden}: {adet} | Örnek: {ornek}\n"
+        mesaj += "\n"
 
     if not secilenler:
         mesaj += (
