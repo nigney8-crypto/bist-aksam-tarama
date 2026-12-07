@@ -2,7 +2,8 @@ import yfinance as yf
 
 SEMBOLLER = ["THYAO.IS", "ASELS.IS", "AKBNK.IS", "TUPRS.IS", "SISE.IS", "KCHOL.IS"]
 
-print("BIST 5 dakikalik veri erisim testi")
+print("BIST 5 dakikalik veri erisim testi - 7 Aralik canli dogrulama")
+print("yfinance surumu:", yf.__version__)
 basarili = 0
 for sembol in SEMBOLLER:
     try:
@@ -17,6 +18,7 @@ for sembol in SEMBOLLER:
         if veri is None or veri.empty:
             print(f"FAIL {sembol}: 5 dakikalik veri yok")
             continue
+        print(f"KOLONLAR {sembol}: {list(veri.columns)}")
         son_zaman = veri.index[-1]
         son = veri.iloc[-1]
         kapanis = float(son["Close"].iloc[0] if hasattr(son["Close"], "iloc") else son["Close"])
