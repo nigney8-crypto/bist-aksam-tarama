@@ -31,7 +31,7 @@ def get_state():
     h = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json"}
     r = requests.get(f"{API}/repos/{REPO}/contents/{STATE_PATH}", headers=h, timeout=20)
     if r.status_code == 404:
-        return {"active": None, "last_signal": {}}, None, h
+        return {"active": None, "last_signal": {}, "last_watch": {}}, None, h
     r.raise_for_status()
     obj = r.json()
     raw = base64.b64decode(obj["content"]).decode("utf-8")
