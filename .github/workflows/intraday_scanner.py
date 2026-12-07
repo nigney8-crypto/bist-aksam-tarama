@@ -228,7 +228,7 @@ def main():
             elif bar_high >= target_price:
                 reason = "HEDEF seviyesine temas"
             if reason:
-                telegram(f"SAT / ÇIKIŞ UYARISI - {code}\nSon kapanış: {close_price:.2f} TL\nMum en düşük/en yüksek: {bar_low:.2f} / {bar_high:.2f} TL\nNormal stop: {normal_stop:.2f} TL\nAcil stop: {emergency_stop:.2f} TL\nHedef: {target_price:.2f} TL\nNeden: {reason}\nReferans giriş: {float(active['entry']):.2f} TL\nNot: Uyarı mum kapanışından sonra gelir; gerçekleşen satış fiyatı garanti değildir.")
+                telegram(f"REFERANS SİNYAL DURUMU - {code}\nSon kapanış: {close_price:.2f} TL\nMum en düşük/en yüksek: {bar_low:.2f} / {bar_high:.2f} TL\nReferans stop: {normal_stop:.2f} TL\nReferans acil stop: {emergency_stop:.2f} TL\nReferans hedef: {target_price:.2f} TL\nDurum: {reason}\nReferans giriş: {float(active['entry']):.2f} TL\nÖNEMLİ: Bu bir SAT/ÇIKIŞ emri veya kişisel pozisyon bildirimi değildir. Sistemde Midas alım teyidi yoktur; yalnızca izlenen teknik seviyeye temas/kapanış bilgisidir. Kararı kendin ver.")
                 state["active"] = None
                 active = None
 
