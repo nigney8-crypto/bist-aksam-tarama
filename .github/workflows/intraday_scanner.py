@@ -31,7 +31,7 @@ def get_state():
     h = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json"}
     r = requests.get(f"{API}/repos/{REPO}/contents/{STATE_PATH}", headers=h, timeout=20)
     if r.status_code == 404:
-        return {"active": None, "last_signal": {}, "last_watch": {}}, None, h
+        return {"active": None, "last_signal": {}, "last_watch": {}, "last_breadth_update": None}, None, h
     r.raise_for_status()
     obj = r.json()
     raw = base64.b64decode(obj["content"]).decode("utf-8")
@@ -42,6 +42,7 @@ def get_state():
     state.setdefault("active", None)
     state.setdefault("last_signal", {})
     state.setdefault("last_watch", {})
+    state.setdefault("last_breadth_update", None)
     return state, obj["sha"], h
 
 def save_state(state, sha, headers):
@@ -385,6 +386,10 @@ def main():
     latest_prices = {}
     latest_bars = {}
     candidates = []
+    breadth_rows = []
+    breadth_positive = 0
+    breadth_positive_volume = 0
+    breadth_evaluated = 0
     failed = []
     batch_stats = []
     benchmark = None
@@ -450,6 +455,31 @@ def main():
                                      "low": float(frame["Low"].iloc[-1]),
                                      "high": float(frame["High"].iloc[-1]),
                                      "time": last_time.isoformat()}
+                today_frame = frame[frame.index.date == now.date()]
+                if len(today_frame) >= 3:
+                    day_open = float(today_frame["Open"].iloc[0])
+                    day_last = float(today_frame["Close"].iloc[-1])
+                    day_change = (day_last / day_open - 1.0) * 100.0 if day_open > 0 else 0.0
+                    daily_volume = float(today_frame["Volume"].fillna(0).sum())
+                    daily_history = frame["Volume"].fillna(0).groupby(frame.index.date).sum()
+                    previous_days = daily_history[daily_history.index < now.date()].tail(4)
+                    if len(previous_days) >= 2 and float(previous_days.mean()) > 0:
+                        elapsed_minutes = max(5.0, min(480.0, now.hour * 60 + now.minute - 600))
+                        expected_fraction = elapsed_minutes / 480.0
+                        relative_volume = daily_volume / float(previous_days.mean()) / expected_fraction
+                        breadth_evaluated += 1
+                        if day_change > 0:
+                            breadth_positive += 1
+                        if day_change >= 0.25 and relative_volume >= 1.20:
+                            breadth_positive_volume += 1
+                            today_high = float(today_frame["High"].max())
+                            today_low = float(today_frame["Low"].min())
+                            range_size = max(today_high - today_low, 1e-9)
+                            close_strength = (day_last - today_low) / range_size
+                            breadth_rows.append({
+                                "symbol": code, "price": day_last, "change": day_change,
+                                "volume_ratio": relative_volume, "close_strength": close_strength
+                            })
                 sig = make_signal(frame, benchmark=benchmark)
                 if sig:
                     sig["symbol"] = code
@@ -462,6 +492,45 @@ def main():
         time.sleep(0.2)
 
     print("BATCH TOPLAM:", batch_stats)
+    breadth_rows.sort(key=lambda x: (x["volume_ratio"], x["change"], x["close_strength"]), reverse=True)
+    print(
+        f"GENİŞ PİYASA TARAMASI: fiyat verisi={len(latest_prices)}, "
+        f"hacim karşılaştırması={breadth_evaluated}, yükselen={breadth_positive}, "
+        f"yükselen+hacim teyitli={breadth_positive_volume}"
+    )
+    last_breadth = state.get("last_breadth_update")
+    send_breadth = True
+    if last_breadth:
+        try:
+            previous_breadth_time = datetime.fromisoformat(last_breadth)
+            if previous_breadth_time.tzinfo is None:
+                previous_breadth_time = previous_breadth_time.replace(tzinfo=TZ)
+            send_breadth = (now - previous_breadth_time) >= timedelta(minutes=15)
+        except Exception:
+            send_breadth = True
+    if send_breadth:
+        breadth_message = (
+            "BIST GENİŞ HACİM TARAMASI\\n"
+            f"Saat: {now.strftime('%d.%m.%Y %H:%M')}\\n"
+            f"Güncel fiyatı alınan: {len(latest_prices)} | Hacim kıyaslaması yapılabilen: {breadth_evaluated}\\n"
+            f"Artıda olan: {breadth_positive} | Artıda + güçlü hacim (>=1.20x): {breadth_positive_volume}\\n"
+            "Hacim oranı, günün bu saatine göre geçmiş 4 seansın ortalama hacim temposuna normalize edilmiştir.\\n\\n"
+        )
+        if breadth_rows:
+            breadth_message += "ÖNE ÇIKANLAR (en fazla 10):\\n"
+            for item in breadth_rows[:10]:
+                breadth_message += (
+                    f"{item['symbol']} | {item['price']:.2f} TL | +%{item['change']:.2f} | "
+                    f"Hacim temposu {item['volume_ratio']:.2f}x | Kapanış gücü %{item['close_strength'] * 100:.0f}\\n"
+                )
+        else:
+            breadth_message += "Şu an +%0.25 ve üzeri fiyat artışıyla 1.20x hacim temposunu birlikte sağlayan sembol yok.\\n"
+        breadth_message += (
+            f"Veri alınamayan sembol: {len(set(failed))}. Yahoo 5dk verisi gecikmeli/eksik olabilir; "
+            "bu liste AL emri değildir, Midas fiyatını teyit et."
+        )
+        telegram(breadth_message)
+        state["last_breadth_update"] = now.isoformat()
     # Track the one active reference signal; user still places orders manually in Midas.
     if active:
         code = active["symbol"]
