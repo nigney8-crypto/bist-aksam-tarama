@@ -1,0 +1,30 @@
+name: BIST Closing Momentum Scan
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/closing_scanner.py"
+      - ".github/workflows/closing-scan.yml"
+      - ".github/workflows/flow_metrics.py"
+  schedule:
+    - cron: "35 14 * * 1-5"
+
+jobs:
+  closing-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install yfinance pandas requests pykap
+      - name: Validate scanner
+        run: python -m py_compile .github/workflows/closing_scanner.py .github/workflows/flow_metrics.py
+      - name: Scan BIST before close
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python .github/workflows/closing_scanner.py
