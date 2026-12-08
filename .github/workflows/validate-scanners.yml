@@ -16,4 +16,4 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile scanner modules
-        run: python -m py_compile .github/workflows/flow_metrics.py .github/workflows/scanner.py .github/workflows/intraday_scanner.py
+        run: python -m py_compile .github/workflows/flow_metrics.py .github/workflows/scanner.py .github/workflows/closing_scanner.py .github/workflows/intraday_scanner.py
