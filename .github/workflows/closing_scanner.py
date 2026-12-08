@@ -303,7 +303,7 @@ def main():
         "BIST KAPANIŞ ÖNCESİ 5DK TARAMA\n"
         f"Tarih/saat: {now.strftime('%d.%m.%Y %H:%M:%S')}\n"
         f"KAP evreni: {len(symbols)} | Adayı puanlanan: {evaluated} | Veri alınamayan: {len(set(failed))}\n"
-        "Sıralama: gün içi momentum + seans hacmi + kapanış gücü + VWAP + 15dk trend + para akışı\n\n"
+        "Sıralama: momentum + hacim + kapanış gücü + VWAP + 15dk trend + çok günlük yön + likidite\n\n"
     )
     if not selected:
         message += "58 puan eşiğini geçen kapanış adayı yok. Zayıf hisseleri sırf 3 isim çıksın diye önermiyorum.\n"
@@ -314,16 +314,19 @@ def main():
             flags.append("VWAP üstü")
             flags.append("15dk trend olumlu" if item["trend15"] else "15dk trend teyitsiz")
             flags.append("yakın tepe kırılımı" if item["breakout"] else "kırılım yok")
+            flags.append("çok günlük yön olumlu" if item["daily_trend"] else "çok günlük yön zayıf")
+            flags.append("son mum alıcı baskısı" if item["candle_pressure"] else "son mum teyidi yok")
             message += (
-                f"{i}) {item['symbol']} | {item['price']:.2f} TL | Puan {item['score']}/100\n"
-                f"Günlük değişim: %{item['change']:.2f} | Seans hacmi: {item['volume_ratio']:.2f}x\n"
-                f"Son 5dk hacim: {item['bar_volume_ratio']:.2f}x | RSI: {item['rsi']:.1f}\n"
-                f"VWAP: {item['vwap']:.2f} | Gün içi kapanış konumu: %{item['close_position'] * 100:.0f}\n"
-                f"3 seans yönü: %{item['daily_return_3']:.2f} | Ort. günlük TL hacim: {item['avg_turnover'] / 1_000_000:.1f} mn\n"
-                f"Teyit: {', '.join(flags)} | Para akışı göstergesi: {item['flow_score']:.1f}/100\n\n"
+                f"{i}) {item['symbol']} | Referans: {item['price']:.2f} TL | Puan {item['score']}/100\n"
+                f"Referans hedefler: +%3 {item['price'] * 1.03:.2f} | +%5 {item['price'] * 1.05:.2f} | +%8 {item['price'] * 1.08:.2f} TL\n"
+                f"Risk seviyesi (-%2.5): {item['price'] * 0.975:.2f} TL | Günlük değişim: %{item['change']:.2f}\n"
+                f"Seans hacmi: {item['volume_ratio']:.2f}x | Son 5dk hacim: {item['bar_volume_ratio']:.2f}x | RSI: {item['rsi']:.1f}\n"
+                f"VWAP: {item['vwap']:.2f} | Gün içi konum: %{item['close_position'] * 100:.0f}\n"
+                f"3 seans getiri: %{item['daily_return_3']:.2f} | Ort. günlük TL hacim: {item['avg_turnover'] / 1_000_000:.1f} mn\n"
+                f"Teyit: {', '.join(flags)} | Fiyat-hacim göstergesi: {item['flow_score']:.1f}/100\n\n"
             )
     message += (
-        "ÖNEMLİ: Yahoo Finance 5dk verisi gecikmeli/eksik olabilir; emir vermeden önce Midas'taki anlık fiyatı doğrula. "
+        "ÖNEMLİ: Ücretsiz Yahoo 5dk verisi gecikmeli/eksik olabilir; emirden önce Midas fiyatını doğrula. Bu sistem gerçek AKD/derinlik değil, fiyat-hacim göstergesi kullanır. "
         "Bu tarama AL emri, tavan tahmini veya getiri garantisi değildir. Açılışta gap oluşursa fiyat kovalanmaz."
     )
     telegram(message)
