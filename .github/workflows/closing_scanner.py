@@ -1,0 +1,295 @@
+import os
+import re
+import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import requests
+import yfinance as yf
+import pykap
+
+from flow_metrics import money_flow_metrics
+
+TZ = ZoneInfo("Europe/Istanbul")
+
+
+def telegram(message):
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        raise RuntimeError("Telegram secrets eksik.")
+    response = requests.post(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data={"chat_id": chat_id, "text": message},
+        timeout=25,
+    )
+    response.raise_for_status()
+    result = response.json()
+    if not result.get("ok"):
+        raise RuntimeError(result.get("description", "Telegram mesajı gönderilemedi."))
+    print("Telegram gönderimi başarılı.")
+
+
+def symbols_from_kap():
+    codes = pykap.bist_company_list()
+    symbols = sorted({
+        str(code).strip().upper()
+        for code in codes
+        if re.fullmatch(r"[A-Z0-9]{3,6}", str(code).strip().upper())
+    })
+    if len(symbols) < 100:
+        raise RuntimeError(f"KAP pay listesi eksik: {len(symbols)} sembol.")
+    return symbols
+
+
+def extract_frame(data, symbol, batch_size):
+    if data is None or data.empty:
+        return None
+    if isinstance(data.columns, pd.MultiIndex):
+        for level in range(data.columns.nlevels):
+            values = [str(x).strip().upper() for x in data.columns.get_level_values(level)]
+            if symbol.upper() in values:
+                try:
+                    frame = data.xs(symbol.upper(), axis=1, level=level, drop_level=True).copy()
+                    if isinstance(frame.columns, pd.MultiIndex):
+                        frame.columns = frame.columns.get_level_values(-1)
+                    frame.columns = [str(x).strip().title() for x in frame.columns]
+                    return frame
+                except Exception:
+                    return None
+        return None
+    if batch_size == 1:
+        frame = data.copy()
+        frame.columns = [str(x).strip().title() for x in frame.columns]
+        return frame
+    return None
+
+
+def download_batch(tickers):
+    last_error = None
+    for attempt in range(3):
+        try:
+            data = yf.download(
+                tickers=tickers,
+                period="5d",
+                interval="5m",
+                auto_adjust=True,
+                group_by="ticker",
+                threads=True,
+                progress=False,
+                timeout=30,
+            )
+            if data is not None and not data.empty:
+                return data
+            last_error = "Yahoo boş veri döndürdü"
+        except Exception as exc:
+            last_error = str(exc)
+        if attempt < 2:
+            time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"5dk veri 3 denemede alınamadı: {last_error}")
+
+
+def rsi(series, period=14):
+    delta = series.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+    rs = gain / loss.replace(0, float("nan"))
+    result = 100 - 100 / (1 + rs)
+    result = result.mask((loss == 0) & (gain > 0), 100)
+    result = result.mask((loss == 0) & (gain == 0), 50)
+    return result
+
+
+def prepare_frame(frame, now):
+    if frame is None or frame.empty:
+        return None
+    frame = frame.copy()
+    frame = frame[~frame.index.duplicated(keep="last")].sort_index()
+    if frame.index.tz is None:
+        frame.index = frame.index.tz_localize("UTC")
+    frame.index = frame.index.tz_convert(TZ)
+    cutoff = pd.Timestamp(now - timedelta(seconds=45))
+    frame = frame[frame.index + pd.Timedelta(minutes=5) <= cutoff]
+    needed = {"Open", "High", "Low", "Close", "Volume"}
+    if not needed.issubset(frame.columns):
+        return None
+    return frame.dropna(subset=["Open", "High", "Low", "Close"])
+
+
+def score_symbol(frame, now):
+    if frame is None or len(frame) < 30:
+        return None
+    today = frame[frame.index.date == now.date()].copy()
+    if len(today) < 12:
+        return None
+    last_time = today.index[-1]
+    if (now - last_time.to_pydatetime()) > timedelta(minutes=12):
+        return None
+
+    close = today["Close"].astype(float)
+    high = today["High"].astype(float)
+    low = today["Low"].astype(float)
+    volume = today["Volume"].fillna(0).astype(float)
+    price = float(close.iloc[-1])
+    if price <= 0:
+        return None
+
+    day_open = float(today["Open"].iloc[0])
+    day_change = (price / day_open - 1) * 100 if day_open > 0 else 0
+    day_high = float(high.max())
+    day_low = float(low.min())
+    day_range = max(day_high - day_low, 1e-9)
+    close_position = (price - day_low) / day_range
+
+    daily_volumes = frame["Volume"].fillna(0).groupby(frame.index.date).sum()
+    previous_volumes = daily_volumes[daily_volumes.index < now.date()].tail(4)
+    if len(previous_volumes) < 2 or float(previous_volumes.mean()) <= 0:
+        return None
+    elapsed = max(30, min(480, now.hour * 60 + now.minute - 600))
+    volume_ratio = float(volume.sum()) / float(previous_volumes.mean()) / (elapsed / 480)
+    previous_bar_median = float(volume.iloc[-21:-1].median()) if len(volume) >= 21 else 0
+    bar_volume_ratio = float(volume.iloc[-1] / previous_bar_median) if previous_bar_median > 0 else 0
+
+    ema9 = close.ewm(span=9, adjust=False).mean()
+    ema21 = close.ewm(span=21, adjust=False).mean()
+    rsi_value = float(rsi(close).iloc[-1])
+    typical = (high + low + close) / 3
+    vwap = float((typical * volume).sum() / max(float(volume.sum()), 1))
+    above_vwap = price > vwap
+    trend5 = above_vwap and ema9.iloc[-1] > ema21.iloc[-1] and ema9.iloc[-1] > ema9.iloc[-2]
+
+    bars15 = today.resample("15min", label="left", closed="left").agg(
+        {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
+    ).dropna()
+    bars15 = bars15[bars15.index + pd.Timedelta(minutes=15) <= pd.Timestamp(now - timedelta(seconds=45))]
+    trend15 = False
+    if len(bars15) >= 20:
+        c15 = bars15["Close"].astype(float)
+        e8 = c15.ewm(span=8, adjust=False).mean()
+        e20 = c15.ewm(span=20, adjust=False).mean()
+        trend15 = bool(e8.iloc[-1] > e20.iloc[-1] and c15.iloc[-1] > e8.iloc[-1])
+
+    flow = money_flow_metrics(today, lookback=20)
+    prior_high = float(high.iloc[-13:-1].max()) if len(high) >= 13 else float(high.iloc[:-1].max())
+    breakout = price >= prior_high * 0.999
+    flow_score = float(flow.get("flow_score", 50))
+
+    if day_change < -1.5 or day_change > 8.0:
+        return None
+    if volume_ratio < 0.45 or close_position < 0.40 or rsi_value < 38 or rsi_value > 84:
+        return None
+    if not above_vwap:
+        return None
+
+    if 0.5 <= day_change <= 3.5:
+        momentum_points = 15
+    elif 0 <= day_change < 0.5:
+        momentum_points = 10 + day_change * 10
+    elif 3.5 < day_change <= 5.5:
+        momentum_points = max(3, 15 - (day_change - 3.5) * 5)
+    else:
+        momentum_points = max(0, 5 - abs(day_change - 5.5) * 1.5)
+
+    volume_points = min(20, max(0, volume_ratio / 1.5 * 20))
+    close_points = min(15, max(0, close_position * 15))
+    trend_points = 20 if trend5 else 8
+    trend15_points = 10 if trend15 else 0
+    flow_points = min(15, max(0, flow_score * 0.15))
+    breakout_points = 5 if breakout else 0
+    score = momentum_points + volume_points + close_points + trend_points + trend15_points + flow_points + breakout_points
+
+    if rsi_value >= 75:
+        score -= 8
+    if day_change >= 5.5:
+        score -= 6
+    if bar_volume_ratio < 0.7:
+        score -= 5
+
+    return {
+        "price": price,
+        "change": day_change,
+        "score": round(max(0, min(100, score)), 1),
+        "volume_ratio": volume_ratio,
+        "bar_volume_ratio": bar_volume_ratio,
+        "rsi": rsi_value,
+        "vwap": vwap,
+        "close_position": close_position,
+        "trend15": trend15,
+        "breakout": breakout,
+        "time": last_time.strftime("%H:%M"),
+        "flow_score": flow_score,
+    }
+
+
+def main():
+    now = datetime.now(TZ)
+    if now.weekday() >= 5 or not (17 <= now.hour < 18):
+        print(f"Kapanış taraması seans penceresi dışında: {now.isoformat()}")
+        return
+
+    symbols = symbols_from_kap()
+    print(f"KAP evreni: {len(symbols)} sembol")
+    candidates = []
+    failed = []
+    evaluated = 0
+
+    for start in range(0, len(symbols), 35):
+        group = symbols[start:start + 35]
+        tickers = [code + ".IS" for code in group]
+        try:
+            data = download_batch(tickers)
+        except Exception as exc:
+            print(f"Grup hatası {start}: {exc}")
+            failed.extend(group)
+            continue
+
+        for code in group:
+            frame = prepare_frame(extract_frame(data, code + ".IS", len(group)), now)
+            if frame is None:
+                failed.append(code)
+                continue
+            result = score_symbol(frame, now)
+            if result is None:
+                continue
+            evaluated += 1
+            result["symbol"] = code
+            candidates.append(result)
+        time.sleep(0.3)
+        print(f"İlerleme: {min(start + len(group), len(symbols))}/{len(symbols)}")
+
+    candidates.sort(key=lambda item: item["score"], reverse=True)
+    selected = [item for item in candidates if item["score"] >= 52][:3]
+
+    message = (
+        "BIST KAPANIŞ ÖNCESİ 5DK TARAMA\n"
+        f"Tarih/saat: {now.strftime('%d.%m.%Y %H:%M:%S')}\n"
+        f"KAP evreni: {len(symbols)} | Adayı puanlanan: {evaluated} | Veri alınamayan: {len(set(failed))}\n"
+        "Sıralama: gün içi momentum + seans hacmi + kapanış gücü + VWAP + 15dk trend + para akışı\n\n"
+    )
+    if not selected:
+        message += "52 puan eşiğini geçen kapanış adayı yok. Zayıf hisseleri sırf 3 isim çıksın diye önermiyorum.\n"
+    else:
+        message += "EN FAZLA 3 KAPANIŞ ADAYI (teknik puan olasılık değildir):\n\n"
+        for i, item in enumerate(selected, 1):
+            flags = []
+            flags.append("VWAP üstü")
+            flags.append("15dk trend olumlu" if item["trend15"] else "15dk trend teyitsiz")
+            flags.append("yakın tepe kırılımı" if item["breakout"] else "kırılım yok")
+            message += (
+                f"{i}) {item['symbol']} | {item['price']:.2f} TL | Puan {item['score']}/100\n"
+                f"Günlük değişim: %{item['change']:.2f} | Seans hacmi: {item['volume_ratio']:.2f}x\n"
+                f"Son 5dk hacim: {item['bar_volume_ratio']:.2f}x | RSI: {item['rsi']:.1f}\n"
+                f"VWAP: {item['vwap']:.2f} | Gün içi kapanış konumu: %{item['close_position'] * 100:.0f}\n"
+                f"Teyit: {', '.join(flags)} | Para akışı: {item['flow_score']:.1f}/100\n\n"
+            )
+    message += (
+        "ÖNEMLİ: Yahoo Finance 5dk verisi gecikmeli/eksik olabilir; emir vermeden önce Midas'taki anlık fiyatı doğrula. "
+        "Bu tarama AL emri, tavan tahmini veya getiri garantisi değildir. Açılışta gap oluşursa fiyat kovalanmaz."
+    )
+    telegram(message)
+    print(message)
+
+
+if __name__ == "__main__":
+    main()
