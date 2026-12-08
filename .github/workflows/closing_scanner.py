@@ -142,14 +142,32 @@ def score_symbol(frame, now):
     day_range = max(day_high - day_low, 1e-9)
     close_position = (price - day_low) / day_range
 
-    daily_volumes = frame["Volume"].fillna(0).groupby(frame.index.date).sum()
-    previous_volumes = daily_volumes[daily_volumes.index < now.date()].tail(4)
+    # Son tamamlanan seanslardan hacim, likidite ve çok günlük yön bağlamı.
+    prior = frame[frame.index.date < now.date()].copy()
+    daily = prior.groupby(prior.index.date).agg(
+        close=("Close", "last"), high=("High", "max"),
+        volume=("Volume", "sum")
+    )
+    daily["turnover"] = daily["close"] * daily["volume"]
+    previous_volumes = daily["volume"].tail(4)
     if len(previous_volumes) < 2 or float(previous_volumes.mean()) <= 0:
+        return None
+    avg_turnover = float(daily["turnover"].tail(3).mean()) if len(daily) >= 2 else 0.0
+    if avg_turnover < 10_000_000:
         return None
     elapsed = max(30, min(480, now.hour * 60 + now.minute - 600))
     volume_ratio = float(volume.sum()) / float(previous_volumes.mean()) / (elapsed / 480)
     previous_bar_median = float(volume.iloc[-21:-1].median()) if len(volume) >= 21 else 0
     bar_volume_ratio = float(volume.iloc[-1] / previous_bar_median) if previous_bar_median > 0 else 0
+
+    daily_return_3 = 0.0
+    daily_trend = False
+    prior_high_3 = float(daily["high"].tail(3).max()) if len(daily) >= 2 else day_high
+    if len(daily) >= 3:
+        first_close = float(daily["close"].iloc[-3])
+        last_close = float(daily["close"].iloc[-1])
+        daily_return_3 = (last_close / first_close - 1) * 100 if first_close > 0 else 0.0
+        daily_trend = last_close >= first_close and last_close >= float(daily["close"].iloc[-2])
 
     ema9 = close.ewm(span=9, adjust=False).mean()
     ema21 = close.ewm(span=21, adjust=False).mean()
@@ -158,6 +176,10 @@ def score_symbol(frame, now):
     vwap = float((typical * volume).sum() / max(float(volume.sum()), 1))
     above_vwap = price > vwap
     trend5 = above_vwap and ema9.iloc[-1] > ema21.iloc[-1] and ema9.iloc[-1] > ema9.iloc[-2]
+    last_bar_range = max(float(high.iloc[-1] - low.iloc[-1]), 1e-9)
+    last_bar_position = (price - float(low.iloc[-1])) / last_bar_range
+    higher_lows = bool(low.iloc[-3] <= low.iloc[-2] <= low.iloc[-1]) if len(low) >= 3 else False
+    candle_pressure = last_bar_position >= 0.70 and (float(close.iloc[-1]) >= float(today["Open"].iloc[-1]) or higher_lows)
 
     bars15 = today.resample("15min", label="left", closed="left").agg(
         {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
@@ -172,7 +194,9 @@ def score_symbol(frame, now):
 
     flow = money_flow_metrics(today, lookback=20)
     prior_high = float(high.iloc[-13:-1].max()) if len(high) >= 13 else float(high.iloc[:-1].max())
-    breakout = price >= prior_high * 0.999
+    intraday_breakout = price >= prior_high * 0.999
+    multi_day_breakout = price >= prior_high_3 * 0.995
+    breakout = intraday_breakout or multi_day_breakout
     flow_score = float(flow.get("flow_score", 50))
 
     if day_change < -1.5 or day_change > 8.0:
@@ -182,6 +206,7 @@ def score_symbol(frame, now):
     if not above_vwap:
         return None
 
+    # Puanlar toplamı yaklaşık 100: tek indikatör yerine farklı teyitleri birleştirir.
     if 0.5 <= day_change <= 3.5:
         momentum_points = 15
     elif 0 <= day_change < 0.5:
@@ -191,19 +216,28 @@ def score_symbol(frame, now):
     else:
         momentum_points = max(0, 5 - abs(day_change - 5.5) * 1.5)
 
-    volume_points = min(20, max(0, volume_ratio / 1.5 * 20))
-    close_points = min(15, max(0, close_position * 15))
-    trend_points = 20 if trend5 else 8
+    volume_points = min(15, max(0, volume_ratio / 1.5 * 15))
+    close_points = min(10, max(0, close_position * 10))
+    trend_points = 15 if trend5 else 5
     trend15_points = 10 if trend15 else 0
-    flow_points = min(15, max(0, flow_score * 0.15))
+    flow_points = min(10, max(0, flow_score * 0.10))
     breakout_points = 5 if breakout else 0
-    score = momentum_points + volume_points + close_points + trend_points + trend15_points + flow_points + breakout_points
+    daily_points = 10 if daily_trend else max(0, 5 + daily_return_3)
+    liquidity_points = min(5, max(0, avg_turnover / 50_000_000 * 5))
+    pressure_points = 5 if candle_pressure else 0
+    score = (
+        momentum_points + volume_points + close_points + trend_points
+        + trend15_points + flow_points + breakout_points + daily_points
+        + liquidity_points + pressure_points
+    )
 
     if rsi_value >= 75:
         score -= 8
     if day_change >= 5.5:
         score -= 6
     if bar_volume_ratio < 0.7:
+        score -= 5
+    if daily_return_3 < -3:
         score -= 5
 
     return {
@@ -217,6 +251,10 @@ def score_symbol(frame, now):
         "close_position": close_position,
         "trend15": trend15,
         "breakout": breakout,
+        "daily_trend": daily_trend,
+        "daily_return_3": daily_return_3,
+        "avg_turnover": avg_turnover,
+        "candle_pressure": candle_pressure,
         "time": last_time.strftime("%H:%M"),
         "flow_score": flow_score,
     }
@@ -259,7 +297,7 @@ def main():
         print(f"İlerleme: {min(start + len(group), len(symbols))}/{len(symbols)}")
 
     candidates.sort(key=lambda item: item["score"], reverse=True)
-    selected = [item for item in candidates if item["score"] >= 52][:3]
+    selected = [item for item in candidates if item["score"] >= 58][:3]
 
     message = (
         "BIST KAPANIŞ ÖNCESİ 5DK TARAMA\n"
@@ -268,7 +306,7 @@ def main():
         "Sıralama: gün içi momentum + seans hacmi + kapanış gücü + VWAP + 15dk trend + para akışı\n\n"
     )
     if not selected:
-        message += "52 puan eşiğini geçen kapanış adayı yok. Zayıf hisseleri sırf 3 isim çıksın diye önermiyorum.\n"
+        message += "58 puan eşiğini geçen kapanış adayı yok. Zayıf hisseleri sırf 3 isim çıksın diye önermiyorum.\n"
     else:
         message += "EN FAZLA 3 KAPANIŞ ADAYI (teknik puan olasılık değildir):\n\n"
         for i, item in enumerate(selected, 1):
@@ -281,7 +319,8 @@ def main():
                 f"Günlük değişim: %{item['change']:.2f} | Seans hacmi: {item['volume_ratio']:.2f}x\n"
                 f"Son 5dk hacim: {item['bar_volume_ratio']:.2f}x | RSI: {item['rsi']:.1f}\n"
                 f"VWAP: {item['vwap']:.2f} | Gün içi kapanış konumu: %{item['close_position'] * 100:.0f}\n"
-                f"Teyit: {', '.join(flags)} | Para akışı: {item['flow_score']:.1f}/100\n\n"
+                f"3 seans yönü: %{item['daily_return_3']:.2f} | Ort. günlük TL hacim: {item['avg_turnover'] / 1_000_000:.1f} mn\n"
+                f"Teyit: {', '.join(flags)} | Para akışı göstergesi: {item['flow_score']:.1f}/100\n\n"
             )
     message += (
         "ÖNEMLİ: Yahoo Finance 5dk verisi gecikmeli/eksik olabilir; emir vermeden önce Midas'taki anlık fiyatı doğrula. "
