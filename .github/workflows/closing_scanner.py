@@ -330,8 +330,8 @@ def main():
         print(f"İlerleme: {min(start + len(group), len(symbols))}/{len(symbols)}")
 
     candidates.sort(key=lambda item: item["score"], reverse=True)
-    # Her gün en iyi üç geçerli adayı göster; güven seviyesi puana göre ayrıca belirtilir.
-    selected = candidates[:3]
+    # Yalnızca 58/100 ve üzeri güçlü adayları gönder; sayı üçü geçmez.
+    selected = [item for item in candidates if item["score"] >= 58][:3]
 
     decision_at = datetime.now(TZ)
     late_result = decision_at.hour > 17 or (decision_at.hour == 17 and decision_at.minute >= 30)
