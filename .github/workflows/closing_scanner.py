@@ -72,7 +72,7 @@ def download_batch(tickers):
         try:
             data = yf.download(
                 tickers=tickers,
-                period="5d",
+                period="10d",
                 interval="5m",
                 auto_adjust=True,
                 group_by="ticker",
@@ -117,15 +117,20 @@ def prepare_frame(frame, now):
     return frame.dropna(subset=["Open", "High", "Low", "Close"])
 
 
-def score_symbol(frame, now):
+def score_symbol(frame, now, skip_counts=None):
+    def skip(reason):
+        if skip_counts is not None:
+            skip_counts[reason] = skip_counts.get(reason, 0) + 1
+        return None
+
     if frame is None or len(frame) < 30:
-        return None
+        return skip("yetersiz toplam 5dk veri")
     today = frame[frame.index.date == now.date()].copy()
-    if len(today) < 12:
-        return None
+    if len(today) < 8:
+        return skip("bugünkü 5dk mum sayısı 8'den az")
     last_time = today.index[-1]
-    if (now - last_time.to_pydatetime()) > timedelta(minutes=12):
-        return None
+    if (now - last_time.to_pydatetime()) > timedelta(minutes=35):
+        return skip("son 5dk veri 35 dakikadan eski")
 
     close = today["Close"].astype(float)
     high = today["High"].astype(float)
@@ -150,12 +155,12 @@ def score_symbol(frame, now):
     )
     daily["turnover"] = daily["close"] * daily["volume"]
     previous_volumes = daily["volume"].tail(4)
-    if len(previous_volumes) < 2 or float(previous_volumes.mean()) <= 0:
-        return None
-    avg_turnover = float(daily["turnover"].tail(3).mean()) if len(daily) >= 2 else 0.0
+    if len(previous_volumes) < 1 or float(previous_volumes.mean()) <= 0:
+        return skip("önceki seans hacmi yok")
+    avg_turnover = float(daily["turnover"].tail(3).mean()) if len(daily) >= 1 else 0.0
     # Çok düşük likiditeyi dışarıda bırak; 10 mn TL eşiği fazla sertti.
-    if avg_turnover < 2_000_000:
-        return None
+    if avg_turnover < 1_000_000:
+        return skip("ortalama TL hacmi 1 milyon altı")
     elapsed = max(30, min(480, now.hour * 60 + now.minute - 600))
     volume_ratio = float(volume.sum()) / float(previous_volumes.mean()) / (elapsed / 480)
     previous_bar_median = float(volume.iloc[-21:-1].median()) if len(volume) >= 21 else 0
@@ -202,10 +207,10 @@ def score_symbol(frame, now):
 
     # Sinyal koşullarını sert eleme kapısı olmaktan çıkarıp puan cezasına dönüştür.
     # Böylece her gün en iyi adaylar sıralanır; zayıf olanlar düşük güven etiketi alır.
-    if day_change < -6.0 or day_change > 12.0:
-        return None
-    if volume_ratio < 0.10 or close_position < 0.05 or rsi_value < 20 or rsi_value > 95:
-        return None
+    if day_change < -8.0 or day_change > 15.0:
+        return skip("günlük değişim aralık dışında")
+    if volume_ratio < 0.05 or close_position < 0.02 or rsi_value < 15 or rsi_value > 98:
+        return skip("hacim/kapanış/RSI alt-üst sınırı")
 
     # Puanlar toplamı yaklaşık 100: tek indikatör yerine farklı teyitleri birleştirir.
     if 0.5 <= day_change <= 3.5:
@@ -298,6 +303,7 @@ def main():
     candidates = []
     failed = []
     evaluated = 0
+    skip_counts = {}
 
     for start in range(0, len(symbols), 35):
         group = symbols[start:start + 35]
@@ -314,7 +320,7 @@ def main():
             if frame is None:
                 failed.append(code)
                 continue
-            result = score_symbol(frame, now)
+            result = score_symbol(frame, now, skip_counts)
             if result is None:
                 continue
             evaluated += 1
@@ -334,6 +340,7 @@ def main():
         f"AL KARARI ÜRETİM SAATİ: {decision_at.strftime('%H:%M:%S')}\\n"
         f"Tarama tamamlandı: {decision_at.strftime('%H:%M:%S')}\\n"
         f"KAP evreni: {len(symbols)} | Adayı puanlanan: {evaluated} | Veri alınamayan: {len(set(failed))}\\n"
+        f"Eleme nedenleri: {', '.join(f'{k}: {v}' for k, v in sorted(skip_counts.items(), key=lambda x: -x[1])[:5]) or 'yok'}\\n"
         "Sıralama: momentum + hacim + kapanış gücü + VWAP + 15dk trend + çok günlük yön + likidite\\n\\n"
     )
     if not selected:
