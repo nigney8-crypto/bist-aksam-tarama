@@ -129,8 +129,8 @@ def score_symbol(frame, now, skip_counts=None):
     if len(today) < 8:
         return skip("bugünkü 5dk mum sayısı 8'den az")
     last_time = today.index[-1]
-    if (now - last_time.to_pydatetime()) > timedelta(minutes=35):
-        return skip("son 5dk veri 35 dakikadan eski")
+    if (now - last_time.to_pydatetime()) > timedelta(minutes=20):
+        return skip("son 5dk veri 20 dakikadan eski")
 
     close = today["Close"].astype(float)
     high = today["High"].astype(float)
@@ -284,8 +284,8 @@ def main():
         print(f"Hafta sonu kapanış taraması yapılmadı: {now.isoformat()}")
         return
 
-    # Hedef: mesaj en geç 17:50'de gelsin. 17:15 öncesi bekle; sonrasında
-    # hemen taramaya başla. 17:50 sonrası geç kalmış alım adayı gönderme.
+    # Hedef: karar mesajı 17:30 öncesinde gelsin. 17:15 verisini esas al.
+    # Geç kalan çalıştırmada alım adayı üretme.
     hedef_zaman = now.replace(hour=17, minute=15, second=0, microsecond=0)
     if now < hedef_zaman:
         bekleme = (hedef_zaman - now).total_seconds()
@@ -293,8 +293,8 @@ def main():
         time.sleep(bekleme)
         now = datetime.now(TZ)
 
-    if now.hour > 17 or (now.hour == 17 and now.minute > 50):
-        print(f"17:50 sonrasında yeni alım adayı gönderilmedi: {now.isoformat()}")
+    if now.hour > 17 or (now.hour == 17 and now.minute > 25):
+        print(f"17:25 sonrasında yeni alım adayı gönderilmedi: {now.isoformat()}")
         return
     scan_started_at = datetime.now(TZ)
 
@@ -305,8 +305,8 @@ def main():
     evaluated = 0
     skip_counts = {}
 
-    for start in range(0, len(symbols), 35):
-        group = symbols[start:start + 35]
+    for start in range(0, len(symbols), 60):
+        group = symbols[start:start + 60]
         tickers = [code + ".IS" for code in group]
         try:
             data = download_batch(tickers)
@@ -334,6 +334,10 @@ def main():
     selected = candidates[:3]
 
     decision_at = datetime.now(TZ)
+    late_result = decision_at.hour > 17 or (decision_at.hour == 17 and decision_at.minute >= 30)
+    if late_result:
+        selected = []
+
     message = (
         "BIST ERTESİ GÜN ADAY TARAMASI\\n"
         f"Tarama başlangıcı: {scan_started_at.strftime('%d.%m.%Y %H:%M:%S')}\\n"
@@ -367,7 +371,7 @@ def main():
                 f"Teyit: {', '.join(flags)} | Fiyat-hacim göstergesi: {item['flow_score']:.1f}/100\n\n"
             )
     message += (
-        "ÖNEMLİ: Ücretsiz Yahoo 5dk verisi gecikmeli/eksik olabilir; emirden önce Midas fiyatını doğrula. Bu sistem gerçek AKD/derinlik değil, fiyat-hacim göstergesi kullanır. "
+        "ÖNEMLİ: Ücretsiz Yahoo 5dk verisi gecikmeli/eksik olabilir; emirden önce Midas fiyatını doğrula. Bu sistem gerçek AKD, kurum dağılımı veya takas verisi içermez; yalnızca fiyat-hacim göstergesi kullanır. "
         "Bu tarama AL emri, tavan tahmini veya getiri garantisi değildir. Açılışta gap oluşursa fiyat kovalanmaz."
     )
     telegram(message)
