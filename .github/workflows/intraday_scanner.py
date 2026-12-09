@@ -394,7 +394,6 @@ def main():
     failed = []
     batch_stats = []
     benchmark = None
-    tralt_report = None
     for index_symbol in ("XU100.IS", "^XU100"):
         try:
             index_data = download_with_retry(index_symbol, period="5d", interval="5m",
@@ -483,36 +482,6 @@ def main():
                                 "volume_ratio": relative_volume, "close_strength": close_strength
                             })
                 sig = make_signal(frame, benchmark=benchmark)
-                if code == "TRALT":
-                    close_series = frame["Close"].astype(float)
-                    high_series = frame["High"].astype(float)
-                    low_series = frame["Low"].astype(float)
-                    volume_series = frame["Volume"].fillna(0).astype(float)
-                    typical_price = (high_series + low_series + close_series) / 3
-                    day_key = pd.Series(frame.index.date, index=frame.index)
-                    day_vwap = ((typical_price * volume_series).groupby(day_key).cumsum()
-                                / volume_series.groupby(day_key).cumsum().replace(0, float("nan")))
-                    today = frame[frame.index.date == now.date()]
-                    day_change = None
-                    if len(today) >= 2 and float(today["Open"].iloc[0]) > 0:
-                        day_change = (float(today["Close"].iloc[-1]) / float(today["Open"].iloc[0]) - 1) * 100
-                    avg_bar_volume = float(volume_series.iloc[-21:-1].mean()) if len(volume_series) >= 21 else 0
-                    bar_volume_ratio = float(volume_series.iloc[-1] / avg_bar_volume) if avg_bar_volume > 0 else 0
-                    signal_type = sig.get("signal_type") if sig else "SİNYAL YOK"
-                    support_info = (sig or {}).get("support") or (sig or {}).get("support_approach")
-                    tralt_report = {
-                        "price": float(close_series.iloc[-1]),
-                        "time": frame.index[-1].strftime("%H:%M"),
-                        "change": day_change,
-                        "rsi": float(rsi(close_series).iloc[-1]),
-                        "vwap": float(day_vwap.iloc[-1]) if pd.notna(day_vwap.iloc[-1]) else None,
-                        "volume_ratio": bar_volume_ratio,
-                        "ema9": float(close_series.ewm(span=9, adjust=False).mean().iloc[-1]),
-                        "ema21": float(close_series.ewm(span=21, adjust=False).mean().iloc[-1]),
-                        "signal_type": signal_type,
-                        "signal": sig,
-                        "support_info": support_info
-                    }
                 if sig:
                     sig["symbol"] = code
                     candidates.append(sig)
@@ -563,41 +532,6 @@ def main():
         )
         telegram(breadth_message)
         state["last_breadth_update"] = now.isoformat()
-    # Send a focused TRALT diagnostic separately from general BIST candidate alerts.
-    last_tralt = state.get("last_tralt_update")
-    send_tralt = True
-    if last_tralt:
-        try:
-            previous_tralt_time = datetime.fromisoformat(last_tralt)
-            if previous_tralt_time.tzinfo is None:
-                previous_tralt_time = previous_tralt_time.replace(tzinfo=TZ)
-            send_tralt = (now - previous_tralt_time) >= timedelta(minutes=15)
-        except Exception:
-            send_tralt = True
-    if tralt_report and send_tralt:
-        report = tralt_report
-        change_text = f"{report['change']:+.2f}%" if report["change"] is not None else "veri yok"
-        vwap_text = f"{report['vwap']:.2f} TL" if report["vwap"] is not None else "veri yok"
-        signal = report["signal"]
-        if signal:
-            signal_line = f"SİNYAL: {signal['signal_type']} | Giriş referansı {signal['entry']:.2f} TL | Hedef {signal['target']:.2f} TL | Stop {signal['stop']:.2f} TL"
-            if signal.get("support"):
-                signal_line += f" | Destek {signal['support']['level']:.2f} TL"
-            elif signal.get("support_approach"):
-                signal_line += f" | Yakın destek {signal['support_approach']['level']:.2f} TL"
-        else:
-            signal_line = "SİNYAL: Mevcut kurallara göre AL / DESTEK / KIRILIM teyidi oluşmadı."
-        support_info = report.get("support_info")
-        support_line = f"Destek bölgesi: {support_info['level']:.2f} TL ({support_info['touches']} ayrı test)" if support_info else "Tekrarlı test edilmiş destek bölgesi teyit edilemedi."
-        telegram(
-            f"🎯 TRALT ÖZEL KONTROL | {now.strftime('%d.%m.%Y %H:%M')}\n"
-            f"Son kapanmış 5dk mum: {report['time']} | Fiyat: {report['price']:.2f} TL | Günlük değişim: {change_text}\n"
-            f"RSI: {report['rsi']:.1f} | 5dk hacim / önceki 20 mum ort.: {report['volume_ratio']:.2f}x\n"
-            f"VWAP: {vwap_text} | EMA9: {report['ema9']:.2f} | EMA21: {report['ema21']:.2f}\n"
-            f"{support_line}\n{signal_line}\n"
-            "Bu rapor Yahoo 5dk verisine dayanır; gecikme/eksik veri olabilir. Midas fiyatını esas al; otomatik emir değildir."
-        )
-        state["last_tralt_update"] = now.isoformat()
     # Track the one active reference signal; user still places orders manually in Midas.
     if active:
         code = active["symbol"]
