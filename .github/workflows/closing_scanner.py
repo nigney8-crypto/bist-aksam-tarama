@@ -153,7 +153,8 @@ def score_symbol(frame, now):
     if len(previous_volumes) < 2 or float(previous_volumes.mean()) <= 0:
         return None
     avg_turnover = float(daily["turnover"].tail(3).mean()) if len(daily) >= 2 else 0.0
-    if avg_turnover < 10_000_000:
+    # Çok düşük likiditeyi dışarıda bırak; 10 mn TL eşiği fazla sertti.
+    if avg_turnover < 2_000_000:
         return None
     elapsed = max(30, min(480, now.hour * 60 + now.minute - 600))
     volume_ratio = float(volume.sum()) / float(previous_volumes.mean()) / (elapsed / 480)
@@ -199,11 +200,11 @@ def score_symbol(frame, now):
     breakout = intraday_breakout or multi_day_breakout
     flow_score = float(flow.get("flow_score", 50))
 
-    if day_change < -1.5 or day_change > 8.0:
+    # Sinyal koşullarını sert eleme kapısı olmaktan çıkarıp puan cezasına dönüştür.
+    # Böylece her gün en iyi adaylar sıralanır; zayıf olanlar düşük güven etiketi alır.
+    if day_change < -6.0 or day_change > 12.0:
         return None
-    if volume_ratio < 0.45 or close_position < 0.40 or rsi_value < 38 or rsi_value > 84:
-        return None
-    if not above_vwap:
+    if volume_ratio < 0.10 or close_position < 0.05 or rsi_value < 20 or rsi_value > 95:
         return None
 
     # Puanlar toplamı yaklaşık 100: tek indikatör yerine farklı teyitleri birleştirir.
@@ -238,6 +239,18 @@ def score_symbol(frame, now):
     if bar_volume_ratio < 0.7:
         score -= 5
     if daily_return_3 < -3:
+        score -= 5
+    if not above_vwap:
+        score -= 8
+    if volume_ratio < 0.45:
+        score -= 8
+    if close_position < 0.40:
+        score -= 6
+    if rsi_value < 38 or rsi_value > 84:
+        score -= 5
+    if day_change < -1.5 or day_change > 8.0:
+        score -= 8
+    if avg_turnover < 10_000_000:
         score -= 5
 
     return {
@@ -311,7 +324,8 @@ def main():
         print(f"İlerleme: {min(start + len(group), len(symbols))}/{len(symbols)}")
 
     candidates.sort(key=lambda item: item["score"], reverse=True)
-    selected = [item for item in candidates if item["score"] >= 58][:3]
+    # Her gün en iyi üç geçerli adayı göster; güven seviyesi puana göre ayrıca belirtilir.
+    selected = candidates[:3]
 
     decision_at = datetime.now(TZ)
     message = (
@@ -325,8 +339,10 @@ def main():
     if not selected:
         message += "58 puan eşiğini geçen kapanış adayı yok. Zayıf hisseleri sırf 3 isim çıksın diye önermiyorum.\n"
     else:
-        message += "EN FAZLA 3 KAPANIŞ ADAYI (teknik puan olasılık değildir):\n\n"
+        message += "ERTESİ GÜN İÇİN EN İYİ 3 SIRALAMA (teknik puan olasılık değildir):\n"
+        message += "Güven etiketi: 58+ yüksek | 45-57.9 orta | 45 altı düşük. Düşük güvenli aday işlem zorunluluğu değildir.\n\n"
         for i, item in enumerate(selected, 1):
+            confidence = "YÜKSEK" if item["score"] >= 58 else ("ORTA" if item["score"] >= 45 else "DÜŞÜK")
             flags = []
             flags.append("VWAP üstü")
             flags.append("15dk trend olumlu" if item["trend15"] else "15dk trend teyitsiz")
@@ -334,7 +350,7 @@ def main():
             flags.append("çok günlük yön olumlu" if item["daily_trend"] else "çok günlük yön zayıf")
             flags.append("son mum alıcı baskısı" if item["candle_pressure"] else "son mum teyidi yok")
             message += (
-                f"{i}) {item['symbol']} | Referans: {item['price']:.2f} TL | Puan {item['score']}/100\n"
+                f"{i}) {item['symbol']} | Referans: {item['price']:.2f} TL | Puan {item['score']}/100 | Güven: {confidence}\n"
                 f"AL kararının dayandığı son 5dk mum: {item['time']}-{(datetime.strptime(item['time'], '%H:%M') + timedelta(minutes=5)).strftime('%H:%M')} | Karar saati: {decision_at.strftime('%H:%M:%S')}\\n"
                 f"Referans hedefler: +%3 {item['price'] * 1.03:.2f} | +%5 {item['price'] * 1.05:.2f} | +%8 {item['price'] * 1.08:.2f} TL\n"
                 f"Risk seviyesi (-%2.5): {item['price'] * 0.975:.2f} TL | Günlük değişim: %{item['change']:.2f}\n"
