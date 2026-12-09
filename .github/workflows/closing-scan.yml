@@ -2,6 +2,11 @@ name: BIST Closing Momentum Scan
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/closing_scanner.py"
+      - ".github/workflows/closing-scan.yml"
+      - ".github/workflows/flow_metrics.py"
   schedule:
     # Start well before the desired scan time; GitHub scheduled runs can be delayed.
     - cron: "0 13 * * 1-5"
