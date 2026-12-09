@@ -347,7 +347,9 @@ def main():
         f"Eleme nedenleri: {', '.join(f'{k}: {v}' for k, v in sorted(skip_counts.items(), key=lambda x: -x[1])[:5]) or 'yok'}\\n"
         "Sıralama: momentum + hacim + kapanış gücü + VWAP + 15dk trend + çok günlük yön + likidite\\n\\n"
     )
-    if not selected:
+    if late_result:
+        message += "TARAMA 17:30 SONRASINDA TAMAMLANDI. ZAMANINDA VERİ ÜRETİLEMEDİĞİ İÇİN BUGÜN ALIM ADAYI GÖNDERİLMEDİ.\n"
+    elif not selected:
         message += "58 puan eşiğini geçen kapanış adayı yok. Zayıf hisseleri sırf 3 isim çıksın diye önermiyorum.\n"
     else:
         message += "ERTESİ GÜN İÇİN EN İYİ 3 SIRALAMA (teknik puan olasılık değildir):\n"
