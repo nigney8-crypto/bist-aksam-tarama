@@ -1,4 +1,4 @@
-name: BIST Evening Scan
+name: BIST Evening Scan (Manual Only)
 
 on:
   workflow_dispatch:
@@ -6,8 +6,6 @@ on:
     paths:
       - '.github/workflows/scanner.py'
       - '.github/workflows/flow_metrics.py'
-  schedule:
-    - cron: "15 15 * * 1-5"
 
 jobs:
   scan:
