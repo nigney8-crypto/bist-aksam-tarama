@@ -266,19 +266,19 @@ def main():
         print(f"Hafta sonu kapanış taraması yapılmadı: {now.isoformat()}")
         return
 
-    # GitHub Actions zamanlanmış işleri geciktirebildiği için işi 16:00'da başlatıp
-    # Türkiye saatiyle 17:30'a kadar bekletiyoruz. 17:30-18:00 arasında başlayan
-    # gecikmiş işler de çalışır; 18:00 sonrasında eski veriyi aday diye sunmayız.
-    hedef_zaman = now.replace(hour=17, minute=30, second=0, microsecond=0)
+    # Hedef: mesaj en geç 17:50'de gelsin. 17:15 öncesi bekle; sonrasında
+    # hemen taramaya başla. 17:50 sonrası geç kalmış alım adayı gönderme.
+    hedef_zaman = now.replace(hour=17, minute=15, second=0, microsecond=0)
     if now < hedef_zaman:
         bekleme = (hedef_zaman - now).total_seconds()
-        print(f"Kapanış taraması 17:30'a planlandı; {bekleme / 60:.1f} dakika beklenecek.")
+        print(f"Kapanış taraması 17:15'e planlandı; {bekleme / 60:.1f} dakika beklenecek.")
         time.sleep(bekleme)
         now = datetime.now(TZ)
 
-    if not (17 <= now.hour < 18):
-        print(f"Kapanış taraması zaman penceresi dışında; güncel veriyle tarama yapılmadı: {now.isoformat()}")
+    if now.hour > 17 or (now.hour == 17 and now.minute > 50):
+        print(f"17:50 sonrasında yeni alım adayı gönderilmedi: {now.isoformat()}")
         return
+    scan_started_at = datetime.now(TZ)
 
     symbols = symbols_from_kap()
     print(f"KAP evreni: {len(symbols)} sembol")
@@ -313,11 +313,14 @@ def main():
     candidates.sort(key=lambda item: item["score"], reverse=True)
     selected = [item for item in candidates if item["score"] >= 58][:3]
 
+    decision_at = datetime.now(TZ)
     message = (
-        "BIST KAPANIŞ ÖNCESİ 5DK TARAMA\n"
-        f"Tarih/saat: {now.strftime('%d.%m.%Y %H:%M:%S')}\n"
-        f"KAP evreni: {len(symbols)} | Adayı puanlanan: {evaluated} | Veri alınamayan: {len(set(failed))}\n"
-        "Sıralama: momentum + hacim + kapanış gücü + VWAP + 15dk trend + çok günlük yön + likidite\n\n"
+        "BIST ERTESİ GÜN ADAY TARAMASI\\n"
+        f"Tarama başlangıcı: {scan_started_at.strftime('%d.%m.%Y %H:%M:%S')}\\n"
+        f"AL KARARI ÜRETİM SAATİ: {decision_at.strftime('%H:%M:%S')}\\n"
+        f"Tarama tamamlandı: {decision_at.strftime('%H:%M:%S')}\\n"
+        f"KAP evreni: {len(symbols)} | Adayı puanlanan: {evaluated} | Veri alınamayan: {len(set(failed))}\\n"
+        "Sıralama: momentum + hacim + kapanış gücü + VWAP + 15dk trend + çok günlük yön + likidite\\n\\n"
     )
     if not selected:
         message += "58 puan eşiğini geçen kapanış adayı yok. Zayıf hisseleri sırf 3 isim çıksın diye önermiyorum.\n"
@@ -332,6 +335,7 @@ def main():
             flags.append("son mum alıcı baskısı" if item["candle_pressure"] else "son mum teyidi yok")
             message += (
                 f"{i}) {item['symbol']} | Referans: {item['price']:.2f} TL | Puan {item['score']}/100\n"
+                f"AL kararının dayandığı son 5dk mum: {item['time']}-{(datetime.strptime(item['time'], '%H:%M') + timedelta(minutes=5)).strftime('%H:%M')} | Karar saati: {decision_at.strftime('%H:%M:%S')}\\n"
                 f"Referans hedefler: +%3 {item['price'] * 1.03:.2f} | +%5 {item['price'] * 1.05:.2f} | +%8 {item['price'] * 1.08:.2f} TL\n"
                 f"Risk seviyesi (-%2.5): {item['price'] * 0.975:.2f} TL | Günlük değişim: %{item['change']:.2f}\n"
                 f"Seans hacmi: {item['volume_ratio']:.2f}x | Son 5dk hacim: {item['bar_volume_ratio']:.2f}x | RSI: {item['rsi']:.1f}\n"
