@@ -262,8 +262,22 @@ def score_symbol(frame, now):
 
 def main():
     now = datetime.now(TZ)
-    if now.weekday() >= 5 or not (17 <= now.hour < 18):
-        print(f"Kapanış taraması seans penceresi dışında: {now.isoformat()}")
+    if now.weekday() >= 5:
+        print(f"Hafta sonu kapanış taraması yapılmadı: {now.isoformat()}")
+        return
+
+    # GitHub Actions zamanlanmış işleri geciktirebildiği için işi 16:00'da başlatıp
+    # Türkiye saatiyle 17:30'a kadar bekletiyoruz. 17:30-18:00 arasında başlayan
+    # gecikmiş işler de çalışır; 18:00 sonrasında eski veriyi aday diye sunmayız.
+    hedef_zaman = now.replace(hour=17, minute=30, second=0, microsecond=0)
+    if now < hedef_zaman:
+        bekleme = (hedef_zaman - now).total_seconds()
+        print(f"Kapanış taraması 17:30'a planlandı; {bekleme / 60:.1f} dakika beklenecek.")
+        time.sleep(bekleme)
+        now = datetime.now(TZ)
+
+    if not (17 <= now.hour < 18):
+        print(f"Kapanış taraması zaman penceresi dışında; güncel veriyle tarama yapılmadı: {now.isoformat()}")
         return
 
     symbols = symbols_from_kap()
